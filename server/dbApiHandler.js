@@ -660,6 +660,30 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         message: 'Only Administrators can manage user records.',
       });
     }
+    const APPROVAL_PROTECTED_ENTITIES = new Set([
+      'Order',
+      'PurchaseOrder',
+      'Product',
+      'InwardLog',
+      'ProductionLog',
+    ]);
+    if (APPROVAL_PROTECTED_ENTITIES.has(entity) && sessionUser.role !== 'Admin') {
+      logger.warn('security', 'approval_bypass_blocked', `Non-admin role ${sessionUser.role} attempted direct insert into ${entity}`, {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 403,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+        metadata: { entity },
+      });
+      return jsonResult(403, {
+        success: false,
+        isInDb: false,
+        error: 'APPROVAL_REQUIRED',
+        message: `Direct insert into ${entity} is restricted. Please submit through the Centralized Admin Approval Queue.`,
+      });
+    }
     const targetUri = uri || getActiveUri();
 
     const isConfigured = Boolean(
@@ -1002,6 +1026,25 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
   // ============================================================================
   // 📋 DEDICATED APPROVAL QUEUE ENDPOINTS (/api/db/approval-queue/*)
   // ============================================================================
+  if (url === '/api/db/approval-queue/count' && method === 'GET') {
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(200, { success: true, count: 0 });
+    }
+    try {
+      await connectDB(targetUri);
+      const count = await ApprovalQueue.countDocuments({ status: 'pending' });
+      return jsonResult(200, { success: true, count });
+    } catch (err) {
+      return jsonResult(500, {
+        success: false,
+        count: 0,
+        error: err.message,
+        message: `Failed to fetch pending approval count: ${err.message}`,
+      });
+    }
+  }
+
   if (url === '/api/db/approval-queue' && method === 'GET') {
     const sessionUser = getAuthenticatedUser(headers);
     if (!sessionUser) {
@@ -2047,6 +2090,11 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           status: 'Pending Approval',
           approvalStatus: 'Pending Approval',
         };
+        // Editing a rejected transaction changes its business fields, not its identity
+        // or original submission metadata. Keep these values from the stored record.
+        for (const key of ['createdBy', 'createdAt', 'submittedAt', 'submittedBy', 'requestedBy', 'requestedAt']) {
+          if (previousOrderData[key] !== undefined) mergedData[key] = previousOrderData[key];
+        }
         delete mergedData._id;
 
         // Update revision history entry for this revision

@@ -597,7 +597,7 @@ export const OrderProvider = ({ children }) => {
       });
     }
 
-    if (logDbOperation) {
+    if (!isPendingApproval && logDbOperation) {
       logDbOperation({
         entity: 'Order',
         operation: 'INSERT',

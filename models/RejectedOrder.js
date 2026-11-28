@@ -115,10 +115,13 @@ const RejectedOrderSchema = new mongoose.Schema(
     },
   },
   {
-    collection: 'rejectedOrders',
+    collection: 'rejected_orders',
     timestamps: true,
   }
 );
+
+RejectedOrderSchema.index({ status: 1, rejectedAt: -1 });
+RejectedOrderSchema.index({ requestType: 1, status: 1 });
 
 export const RejectedOrder =
   mongoose.models.RejectedOrder ||

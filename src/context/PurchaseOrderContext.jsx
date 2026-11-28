@@ -164,7 +164,9 @@ export const PurchaseOrderProvider = ({ children }) => {
 
     setPurchaseOrders(prev => [newPo, ...prev]);
 
-    if (logDbOperation) {
+    const isPendingApproval = newPo.status === 'Pending Approval' || newPo.approvalStatus === 'Pending Approval';
+
+    if (!isPendingApproval && logDbOperation) {
       logDbOperation({
         entity: 'PurchaseOrder',
         operation: 'INSERT',
@@ -174,8 +176,8 @@ export const PurchaseOrderProvider = ({ children }) => {
       });
     }
 
-    // Submit to MongoDB approvalQueue if pending approval
-    if ((newPo.status === 'Pending Approval' || newPo.approvalStatus === 'Pending Approval') && submitApprovalRequest) {
+    // Submit to MongoDB approval_orders if pending approval
+    if (isPendingApproval && submitApprovalRequest) {
       const computedTotalMT = (newPo.items || []).reduce((s, i) => s + (parseFloat(i.quantityMT) || 0), 0);
       submitApprovalRequest({
         requestId: `APPR-PO-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,

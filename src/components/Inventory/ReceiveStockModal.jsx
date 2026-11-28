@@ -6,6 +6,7 @@ import { usePurchaseOrders } from '../../context/PurchaseOrderContext';
 import { useDb } from '../../context/DbContext';
 import { formatCurrency, inferMaterialTypeFromGrade } from '../../utils/formatters';
 import { Truck, Layers, Box, CheckCircle2, MapPin, Scale, FileCheck, ShieldAlert, AlertCircle } from 'lucide-react';
+import { RejectedBanner } from '../Approvals/RejectedBanner';
 import './InventoryResponsive.css';
 
 export const STEEL_MATERIAL_TYPES = [
@@ -38,11 +39,14 @@ export const STORAGE_LOCATIONS = [
   'Others'
 ];
 
-export const ReceiveStockModal = ({ isOpen, onClose }) => {
+export const ReceiveStockModal = ({ isOpen, onClose, rejectedOrder = null }) => {
   const { addProduct, submitInwardForApproval } = useInventory();
   const { purchaseOrders, receivePOItemStock, getEffectivePOStatus } = usePurchaseOrders();
   const { currentUser, isAdmin } = useAuth();
-  const { showToast } = useDb();
+  const { showToast, resubmitRejectedOrder } = useDb();
+  const isRejectedEditMode = Boolean(rejectedOrder);
+  const [resubmitNotes, setResubmitNotes] = useState('');
+  const [isResubmitting, setIsResubmitting] = useState(false);
 
   const activePOs = (purchaseOrders || []).filter(p => {
     if (p.status === 'Pending Approval' || p.approvalStatus === 'Pending Approval') return false;
@@ -79,6 +83,58 @@ export const ReceiveStockModal = ({ isOpen, onClose }) => {
   const [storageArea, setStorageArea] = useState('D-34/1');
   const [customStorageArea, setCustomStorageArea] = useState('');
   const [supplierName, setSupplierName] = useState('');
+
+  useEffect(() => {
+    if (!isOpen || !rejectedOrder) return;
+    const d = rejectedOrder.orderData || {};
+    setResubmitNotes('');
+    if (d.mode === 'PO_LINKED' || d.poId) {
+      setInwardMode('PO_REQUIRED');
+      if (d.poId) setSelectedPoId(d.poId);
+      if (d.itemIndex !== undefined) setSelectedPoItemIndex(d.itemIndex);
+      const inw = d.inwardDetails || {};
+      setFormFactor(inw.category === 'Sheets' ? 'Sheet' : 'Coil');
+      if (inw.materialType) setMaterialType(inw.materialType);
+      if (inw.grade) setGrade(inw.grade);
+      setCoilNumberInput(inw.coilNo || d.coilNo || '');
+      setThickness(String(inw.thickness || '').replace(/mm/i, ''));
+      setWidth(String(inw.width || '').replace(/mm/i, ''));
+      setLength(String(inw.length || '').replace(/mm|Continuous\s*\(C\)/gi, ''));
+      setBilledWeight(inw.receivedMT !== undefined ? String(inw.receivedMT) : String(d.summaryWeightMT || ''));
+      setActualWeight(inw.actualWeight !== undefined && inw.actualWeight !== null ? String(inw.actualWeight) : '');
+      setRemarks(inw.remarks || '');
+      setSupplierName(d.vendorName || '');
+      const loc = inw.location || d.location || 'D-34/1';
+      if (STORAGE_LOCATIONS.includes(loc)) {
+        setStorageArea(loc);
+      } else {
+        setStorageArea('Others');
+        setCustomStorageArea(loc);
+      }
+    } else {
+      setInwardMode('DIRECT_ENTRY');
+      const pd = d.productData || d;
+      setFormFactor(pd.formFactor || (pd.category === 'Sheets' ? 'Sheet' : 'Coil'));
+      if (pd.materialType) setMaterialType(pd.materialType);
+      if (pd.grade) setGrade(pd.grade);
+      setCoilNumberInput(pd.coilNo || d.coilNo || '');
+      setThickness(pd.thickness !== undefined ? String(pd.thickness) : '');
+      setWidth(pd.width !== undefined ? String(pd.width) : '');
+      setLength(pd.length !== undefined && pd.length !== null ? String(pd.length) : '');
+      setBilledWeight(pd.billedWeight !== undefined ? String(pd.billedWeight) : String(pd.quantity || d.summaryWeightMT || ''));
+      setActualWeight(pd.actualWeight !== undefined && pd.actualWeight !== null ? String(pd.actualWeight) : '');
+      setBasicRate(pd.unitPrice !== undefined ? String(pd.unitPrice) : '');
+      setRemarks(pd.remarks || '');
+      setSupplierName(pd.supplier || d.supplierName || '');
+      const loc = pd.location || d.location || 'D-34/1';
+      if (STORAGE_LOCATIONS.includes(loc)) {
+        setStorageArea(loc);
+      } else {
+        setStorageArea('Others');
+        setCustomStorageArea(loc);
+      }
+    }
+  }, [isOpen, rejectedOrder]);
 
   const currentPo = activePOs.find(p => p.id === selectedPoId) || activePOs[0] || null;
   const currentPoItem = currentPo && currentPo.items ? (currentPo.items[selectedPoItemIndex] || currentPo.items[0]) : null;
@@ -167,7 +223,7 @@ export const ReceiveStockModal = ({ isOpen, onClose }) => {
   const weightDiff = parsedActual !== null ? parseFloat((parsedActual - parsedBilled).toFixed(3)) : null;
   const deductedWeight = weightDiff !== null && weightDiff < 0 ? Math.abs(weightDiff) : 0;
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (parsedBilled <= 0) {
       showToast({
@@ -220,6 +276,29 @@ export const ReceiveStockModal = ({ isOpen, onClose }) => {
         category: formFactor === 'Sheet' ? 'Sheets' : 'Coils',
         remarks: remarks.trim()
       };
+
+      if (isRejectedEditMode && rejectedOrder) {
+        setIsResubmitting(true);
+        try {
+          const res = await resubmitRejectedOrder(rejectedOrder.rejectedId, {
+              ...(rejectedOrder.orderData || {}),
+              mode: 'PO_LINKED',
+              poId: selectedPoId,
+              poNumber: currentPo.poNumber,
+              vendorName: currentPo.vendorName,
+              itemIndex: selectedPoItemIndex,
+              itemLabel: currentPoItem ? `${currentPoItem.thickness} × ${currentPoItem.width} (${currentPoItem.grade})` : 'PO Item',
+              inwardDetails,
+              summaryWeightMT: inwardDetails.receivedMT,
+              coilNo: inwardDetails.coilNo,
+              location: inwardDetails.location,
+            }, { notes: resubmitNotes.trim() });
+          if (res && res.success) onClose();
+        } finally {
+          setIsResubmitting(false);
+        }
+        return;
+      }
 
       if (!isAdmin) {
         submitInwardForApproval({
@@ -293,6 +372,26 @@ export const ReceiveStockModal = ({ isOpen, onClose }) => {
       location: finalStorageLocation
     };
 
+    if (isRejectedEditMode && rejectedOrder) {
+      setIsResubmitting(true);
+      try {
+        const res = await resubmitRejectedOrder(rejectedOrder.rejectedId, {
+            ...(rejectedOrder.orderData || {}),
+            mode: 'DIRECT_ENTRY',
+            productData: directProductData,
+            supplierName: directProductData.supplier,
+            summaryWeightMT: parsedBilled,
+            coilNo: fullCoilNo,
+            location: finalStorageLocation,
+            itemLabel: `${itemName} (${formattedSize})`,
+          }, { notes: resubmitNotes.trim() });
+        if (res && res.success) onClose();
+      } finally {
+        setIsResubmitting(false);
+      }
+      return;
+    }
+
     if (!isAdmin) {
       submitInwardForApproval({
         mode: 'DIRECT_ENTRY',
@@ -323,21 +422,32 @@ export const ReceiveStockModal = ({ isOpen, onClose }) => {
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Receive Inward Factory Stock Shipment"
+      title={isRejectedEditMode ? `Edit & Resubmit Rejected Inward (${rejectedOrder.referenceId})` : "Receive Inward Factory Stock Shipment"}
       maxWidth="780px"
       footer={
         <>
-          <button type="button" onClick={onClose} className="btn btn-secondary">
+          <button type="button" onClick={onClose} className="btn btn-secondary" disabled={isResubmitting}>
             Cancel
           </button>
-          <button type="button" onClick={handleSubmit} className={`btn ${isAdmin ? 'btn-success' : 'btn-warning'}`}>
+          <button type="button" onClick={handleSubmit} disabled={isResubmitting} className={`btn ${isRejectedEditMode ? 'btn-primary' : isAdmin ? 'btn-success' : 'btn-warning'}`}>
             <Truck size={16} />
-            <span>{isAdmin ? 'Confirm Inward Stock Entry' : 'Submit Inward for Admin Approval'}</span>
+            <span>
+              {isRejectedEditMode
+                ? (isResubmitting ? 'Resubmitting...' : 'Resubmit for Approval')
+                : (isAdmin ? 'Confirm Inward Stock Entry' : 'Submit Inward for Admin Approval')}
+            </span>
           </button>
         </>
       }
     >
       <form onSubmit={handleSubmit} className="inv-modal-form">
+        {isRejectedEditMode && (
+          <RejectedBanner
+            rejectedOrder={rejectedOrder}
+            resubmitNotes={resubmitNotes}
+            onChangeNotes={setResubmitNotes}
+          />
+        )}
         {!isAdmin && (
           <div className="inv-alert-box" style={{
             backgroundColor: 'var(--cta-bg)',

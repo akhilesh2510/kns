@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Modal } from '../UI/Modal';
+import { RejectedBanner } from '../Approvals/RejectedBanner';
 import { usePurchaseOrders, getMonthEndDate, getPOExpiryDate, isSpecialExtendedExpiryVendor } from '../../context/PurchaseOrderContext';
 import { useDb } from '../../context/DbContext';
 import { useAuth } from '../../context/AuthContext';
@@ -59,10 +60,13 @@ const PRESET_VENDORS = [
   }
 ];
 
-export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
+export const CreatePurchaseOrderModal = ({ isOpen, onClose, rejectedOrder = null }) => {
   const { createPurchaseOrder } = usePurchaseOrders();
-  const { showToast } = useDb();
+  const { showToast, resubmitRejectedOrder } = useDb();
   const { currentUser, isAdmin, isManager } = useAuth();
+  const isRejectedEditMode = Boolean(rejectedOrder);
+  const [resubmitNotes, setResubmitNotes] = useState('');
+  const [isResubmitting, setIsResubmitting] = useState(false);
 
   const [poNumberInput, setPoNumberInput] = useState(`KNS/PO/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`);
   const [selectedVendorPreset, setSelectedVendorPreset] = useState('');
@@ -103,6 +107,31 @@ export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
       ratePerMT: ''
     }
   ]);
+
+  useEffect(() => {
+    if (!isOpen || !rejectedOrder) return;
+    const d = rejectedOrder.orderData || {};
+    setResubmitNotes('');
+    setPoNumberInput(d.poNumber || rejectedOrder.referenceId || '');
+    setVendorName(d.vendorName || '');
+    setVendorGstin(sanitizeGstNumber(d.vendorGstin || ''));
+    setVendorEmail(d.vendorEmail || '');
+    setVendorPhone(d.vendorPhone || '');
+    setVendorAddress(d.vendorAddress || '');
+    if (d.issueDate) setIssueDate(String(d.issueDate).slice(0, 10));
+    if (d.expectedDeliveryDate) setExpectedDeliveryDate(String(d.expectedDeliveryDate).slice(0, 10));
+    if (d.deliveryLocation) setDeliveryLocation(d.deliveryLocation);
+    if (d.paymentTerms) setPaymentTerms(d.paymentTerms);
+    if (d.remarks !== undefined) setRemarks(d.remarks || '');
+    if (Array.isArray(d.items) && d.items.length > 0) {
+      setItems(d.items.map((it, idx) => ({
+        ...it,
+        id: it.id || `po-item-${idx}-${Date.now()}`,
+        quantityMT: it.quantityMT !== undefined ? String(it.quantityMT) : '',
+        ratePerMT: it.ratePerMT !== undefined ? String(it.ratePerMT) : '',
+      })));
+    }
+  }, [isOpen, rejectedOrder]);
 
   const handleSelectVendorPreset = (vendorNameVal) => {
     setSelectedVendorPreset(vendorNameVal);
@@ -178,7 +207,7 @@ export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
   const gstAmount = parseFloat((subtotal * (gstRatePercent / 100)).toFixed(2));
   const totalAmount = parseFloat((subtotal + gstAmount).toFixed(2));
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
 
     if (!vendorName.trim()) {
@@ -220,6 +249,26 @@ export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
       remarks
     };
 
+    if (isRejectedEditMode && rejectedOrder) {
+      setIsResubmitting(true);
+      try {
+        const res = await resubmitRejectedOrder(rejectedOrder.rejectedId, {
+            ...(rejectedOrder.orderData || {}),
+            ...poData,
+            poNumber: rejectedOrder.referenceId || poData.poNumber,
+            id: rejectedOrder.referenceId || poData.poNumber,
+            status: 'Pending Approval',
+            approvalStatus: 'Pending Approval',
+          }, { notes: resubmitNotes.trim() });
+        if (res && res.success) {
+          onClose();
+        }
+      } finally {
+        setIsResubmitting(false);
+      }
+      return;
+    }
+
     createPurchaseOrder(poData);
     if (requiresAdminApproval) {
       showToast({
@@ -241,10 +290,17 @@ export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
     <Modal 
       isOpen={isOpen} 
       onClose={onClose} 
-      title={isManager && !isAdmin ? "📝 Prepare Purchase Order (Requires Admin Approval)" : "📜 Issue New Supplier Purchase Order (PO)"} 
+      title={isRejectedEditMode ? `Edit & Resubmit Rejected Purchase Order (${rejectedOrder.referenceId})` : isManager && !isAdmin ? "📝 Prepare Purchase Order (Requires Admin Approval)" : "📜 Issue New Supplier Purchase Order (PO)"} 
       maxWidth="920px"
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        {isRejectedEditMode && (
+          <RejectedBanner
+            rejectedOrder={rejectedOrder}
+            resubmitNotes={resubmitNotes}
+            onChangeNotes={setResubmitNotes}
+          />
+        )}
         
         {/* PO Reference & Vendor Selection Header */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
@@ -258,6 +314,7 @@ export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
               onChange={(e) => setPoNumberInput(e.target.value)}
               className="input-field"
               style={{ fontWeight: '800', fontFamily: 'monospace', color: 'var(--accent-primary)' }}
+              readOnly={isRejectedEditMode}
               required
             />
           </div>
@@ -668,12 +725,16 @@ export const CreatePurchaseOrderModal = ({ isOpen, onClose }) => {
 
         {/* Buttons */}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-          <button type="button" onClick={onClose} className="btn btn-outline">
+          <button type="button" onClick={onClose} className="btn btn-outline" disabled={isResubmitting}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-cta" style={{ padding: '0.6rem 1.2rem', gap: '0.4rem' }}>
+          <button type="submit" className="btn btn-cta" disabled={isResubmitting} style={{ padding: '0.6rem 1.2rem', gap: '0.4rem' }}>
             <Sparkles size={16} />
-            <span>{isManager && !isAdmin ? 'Submit for Admin Approval' : 'Issue Purchase Order'}</span>
+            <span>
+              {isRejectedEditMode
+                ? (isResubmitting ? 'Resubmitting...' : 'Resubmit for Approval')
+                : (isManager && !isAdmin ? 'Submit for Admin Approval' : 'Issue Purchase Order')}
+            </span>
           </button>
         </div>
       </form>

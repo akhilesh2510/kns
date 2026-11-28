@@ -79,7 +79,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     {
       id: 'approvals',
-      label: 'Approval Queue',
+      label: 'Approval Orders',
       icon: ShieldCheck,
       badge: totalPendingApprovals > 0 ? totalPendingApprovals : undefined,
       badgeColor: totalPendingApprovals > 0 ? 'var(--cta-text)' : undefined

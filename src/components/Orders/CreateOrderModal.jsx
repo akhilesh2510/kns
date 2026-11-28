@@ -9,6 +9,7 @@ import { formatCurrency, getOrderLineItemSKU, MAX_GST_LENGTH, sanitizeGstNumber 
 import { SearchableSelect } from '../UI/SearchableSelect';
 import { MASTER_STATES, MASTER_REGISTRATION_TYPES } from '../../data/customerMasterData';
 import { FormDropdown } from '../UI/FormDropdown';
+import { RejectedBanner } from '../Approvals/RejectedBanner';
 import './CreateOrderModal.css';
 import { Plus, Trash2, ShoppingCart, AlertCircle, Calendar, MapPin, Calculator, QrCode, Lock, FileText, Edit3, ShieldCheck, Filter, RotateCcw, CheckCircle2, Building, Sparkles } from 'lucide-react';
 import { AccessRestrictedBanner } from '../UI/AccessRestrictedAlert';
@@ -58,14 +59,17 @@ export const calculateSingleSheetWeightMT = (tStr, wStr, lStr) => {
   return (t * w * l * 7.85) / 1000000000;
 };
 
-export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder, orderToEdit }) => {
+export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder, orderToEdit, rejectedOrder = null }) => {
   const { products, inwardLogs } = useInventory();
   const { orders = [], customers = [] } = useOrders();
-  const { showToast } = useDb();
+  const { showToast, resubmitRejectedOrder } = useDb();
   const { currentUser, isAdmin, canInputOrders, showAccessRestricted } = useAuth();
+  const isRejectedEditMode = Boolean(rejectedOrder);
+  const [resubmitNotes, setResubmitNotes] = useState('');
+  const [isResubmitting, setIsResubmitting] = useState(false);
   const requiresAdminApproval = !isAdmin;
-  const isEditRestricted = Boolean(orderToEdit && !isAdmin);
-  const isCreateRestricted = Boolean(!orderToEdit && !canInputOrders);
+  const isEditRestricted = Boolean(orderToEdit && !isAdmin && !isRejectedEditMode);
+  const isCreateRestricted = Boolean(!orderToEdit && !isRejectedEditMode && !canInputOrders);
   const isActionRestricted = isEditRestricted || isCreateRestricted;
 
   // Compute live sheets ledger stock for real-time validation in modal
@@ -231,21 +235,23 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
 
   useEffect(() => {
     if (isOpen) {
-      if (orderToEdit) {
-        setCustomerNumber(orderToEdit.customerNumber || orderToEdit.customerCode || '');
-        setCustomerName(orderToEdit.customerName || '');
-        setGstNumber(sanitizeGstNumber(orderToEdit.gstNumber || ''));
-        setCustomerEmail(orderToEdit.customerEmail || '');
-        setCustomerPhone(orderToEdit.customerPhone || '');
-        setBillingAddress(orderToEdit.billingAddress || '');
-        setShippingAddress(orderToEdit.shippingAddress || '');
-        setState(orderToEdit.state || '');
-        setCountry(orderToEdit.country || 'India');
-        setRegistrationType(orderToEdit.registrationType || 'Regular');
-        setCreditPeriodDays(orderToEdit.creditPeriodDays !== undefined && orderToEdit.creditPeriodDays !== null ? orderToEdit.creditPeriodDays : 30);
-        setRemarks(orderToEdit.remarks || orderToEdit.notes || '');
-        if (orderToEdit.items && orderToEdit.items.length > 0) {
-          setOrderItems(orderToEdit.items.map(i => ({
+      const sourceOrder = orderToEdit || (rejectedOrder ? rejectedOrder.orderData : null);
+      setResubmitNotes('');
+      if (sourceOrder) {
+        setCustomerNumber(sourceOrder.customerNumber || sourceOrder.customerCode || '');
+        setCustomerName(sourceOrder.customerName || '');
+        setGstNumber(sanitizeGstNumber(sourceOrder.gstNumber || ''));
+        setCustomerEmail(sourceOrder.customerEmail || '');
+        setCustomerPhone(sourceOrder.customerPhone || '');
+        setBillingAddress(sourceOrder.billingAddress || '');
+        setShippingAddress(sourceOrder.shippingAddress || '');
+        setState(sourceOrder.state || '');
+        setCountry(sourceOrder.country || 'India');
+        setRegistrationType(sourceOrder.registrationType || 'Regular');
+        setCreditPeriodDays(sourceOrder.creditPeriodDays !== undefined && sourceOrder.creditPeriodDays !== null ? sourceOrder.creditPeriodDays : 30);
+        setRemarks(sourceOrder.remarks || sourceOrder.notes || '');
+        if (sourceOrder.items && sourceOrder.items.length > 0) {
+          setOrderItems(sourceOrder.items.map(i => ({
             orderType: i.orderType || 'Coils',
             materialType: i.materialType || '',
             grade: i.grade || '',
@@ -255,7 +261,7 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
             width: i.width || '',
             length: i.length || '',
             pieces: i.pieces !== undefined && i.pieces !== null ? i.pieces : '',
-            quantity: i.quantity !== undefined && i.quantity !== null ? i.quantity : '',
+            quantity: i.quantity !== undefined && i.quantity !== null ? i.quantity : (i.quantityMT !== undefined ? i.quantityMT : ''),
             basicRate: i.basicRate !== undefined && i.basicRate !== null ? i.basicRate : '',
             loadingExpense: i.loadingExpense !== undefined && i.loadingExpense !== null ? i.loadingExpense : '',
             freight: i.freight !== undefined && i.freight !== null ? i.freight : ''
@@ -272,7 +278,7 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
         ]);
       }
     }
-  }, [isOpen, orderToEdit]);
+  }, [isOpen, orderToEdit, rejectedOrder]);
 
   const handleAddItemRow = (type = 'Coils') => {
     setOrderItems(prev => [
@@ -417,7 +423,7 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
   const validCreditDays = isNaN(parsedCreditDays) ? 0 : parsedCreditDays;
   const calculatedDueDate = validCreditDays === 0 ? new Date().toISOString() : new Date(Date.now() + validCreditDays * 86400000).toISOString();
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!customerName.trim()) {
       showToast({
@@ -506,6 +512,24 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
       return;
     }
 
+    if (isRejectedEditMode && rejectedOrder) {
+      setIsResubmitting(true);
+      try {
+        const res = await resubmitRejectedOrder(rejectedOrder.rejectedId, {
+            ...(rejectedOrder.orderData || {}),
+            ...payload,
+            orderId: rejectedOrder.referenceId,
+            id: rejectedOrder.referenceId,
+          }, { notes: resubmitNotes.trim() });
+        if (res && res.success) {
+          onClose();
+        }
+      } finally {
+        setIsResubmitting(false);
+      }
+      return;
+    }
+
     if (orderToEdit && onUpdateOrder) {
       onUpdateOrder(orderToEdit.id, payload);
     } else {
@@ -524,7 +548,9 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
     onClose();
   };
 
-  const modalTitle = orderToEdit 
+  const modalTitle = isRejectedEditMode
+    ? `Edit & Resubmit Rejected Sale Order (${rejectedOrder.referenceId})`
+    : orderToEdit 
     ? `Edit Dealer Order (${orderToEdit.id})` 
     : requiresAdminApproval
     ? "Create Sale Order (Submit for Admin Approval)"
@@ -539,13 +565,13 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
       className="create-order-modal-container"
       footer={
         <>
-          <button onClick={onClose} className="btn btn-secondary">
+          <button onClick={onClose} className="btn btn-secondary" disabled={isResubmitting}>
             Cancel
           </button>
           <button 
             onClick={handleSubmit} 
-            disabled={isActionRestricted}
-            className={`btn ${isActionRestricted ? 'btn-danger' : requiresAdminApproval ? 'btn-warning' : 'btn-cta'}`}
+            disabled={isActionRestricted || isResubmitting}
+            className={`btn ${isActionRestricted ? 'btn-danger' : isRejectedEditMode ? 'btn-primary' : requiresAdminApproval ? 'btn-warning' : 'btn-cta'}`}
             style={{
               ...(isActionRestricted ? { opacity: 0.5, cursor: 'not-allowed' } : {})
             }}
@@ -553,7 +579,9 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
           >
             {orderToEdit ? <Edit3 size={16} /> : <ShoppingCart size={16} />}
             <span>
-              {orderToEdit 
+              {isRejectedEditMode
+                ? (isResubmitting ? 'Resubmitting...' : 'Resubmit for Admin Approval')
+                : orderToEdit 
                 ? 'Save Order Changes' 
                 : requiresAdminApproval
                 ? 'Submit Sale Order for Admin Approval' 
@@ -563,6 +591,13 @@ export const CreateOrderModal = ({ isOpen, onClose, onCreateOrder, onUpdateOrder
         </>
       }
     >
+      {isRejectedEditMode && (
+        <RejectedBanner
+          rejectedOrder={rejectedOrder}
+          resubmitNotes={resubmitNotes}
+          onChangeNotes={setResubmitNotes}
+        />
+      )}
       {isActionRestricted && (
         <div style={{ marginBottom: '1.25rem' }}>
           <AccessRestrictedBanner

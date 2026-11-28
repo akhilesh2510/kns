@@ -115,10 +115,14 @@ const ApprovalQueueSchema = new mongoose.Schema(
     },
   },
   {
-    collection: 'approvalQueue',
+    collection: 'approval_orders',
     timestamps: true,
   }
 );
+
+ApprovalQueueSchema.index({ status: 1, requestedAt: -1 });
+ApprovalQueueSchema.index({ requestType: 1, status: 1 });
+ApprovalQueueSchema.index({ referenceId: 1, requestType: 1, status: 1 });
 
 // Prevent re-compilation in development
 export const ApprovalQueue =

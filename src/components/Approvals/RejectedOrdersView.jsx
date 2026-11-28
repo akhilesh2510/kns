@@ -22,6 +22,9 @@ import { useAuth } from '../../context/AuthContext';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { EditRejectedOrderModal } from './EditRejectedOrderModal';
 import { OrderDetailsModal } from './OrderDetailsModal';
+import { CreateOrderModal } from '../Orders/CreateOrderModal';
+import { CreatePurchaseOrderModal } from '../PurchaseOrders/CreatePurchaseOrderModal';
+import { ReceiveStockModal } from '../Inventory/ReceiveStockModal';
 import './ApprovalQueueView.css';
 
 const MODULE_OPTIONS = [
@@ -523,11 +526,20 @@ export const RejectedOrdersView = () => {
       )}
 
       {/* Edit & Resubmit Modal */}
-      <EditRejectedOrderModal
-        isOpen={Boolean(editingOrder)}
-        onClose={() => setEditingOrder(null)}
-        rejectedOrder={editingOrder}
-      />
+      {editingOrder && (() => {
+        const closeEditor = () => setEditingOrder(null);
+        const type = String(editingOrder.requestType || '').toUpperCase();
+        if (type === 'ORDER' || (!type && editingOrder.module === 'Sales / Orders')) {
+          return <CreateOrderModal isOpen onClose={closeEditor} rejectedOrder={editingOrder} />;
+        }
+        if (type === 'PURCHASE_ORDER' || (!type && editingOrder.module === 'Purchase Orders')) {
+          return <CreatePurchaseOrderModal isOpen onClose={closeEditor} rejectedOrder={editingOrder} />;
+        }
+        if (type === 'INVENTORY_INWARD' || (!type && editingOrder.module === 'Inventory')) {
+          return <ReceiveStockModal isOpen onClose={closeEditor} rejectedOrder={editingOrder} />;
+        }
+        return <EditRejectedOrderModal isOpen onClose={closeEditor} rejectedOrder={editingOrder} />;
+      })()}
 
       {/* Full Order Details Modal */}
       <OrderDetailsModal
