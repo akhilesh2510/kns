@@ -180,6 +180,7 @@ export const DbProvider = ({ children }) => {
         body: JSON.stringify({ requestId, notes }),
       });
       if (res.ok && data?.success) {
+        // Optimistically remove from queue
         setApprovalQueue((prev) => prev.filter((r) => r.requestId !== requestId));
         showToast({
           type: 'success',
@@ -189,17 +190,15 @@ export const DbProvider = ({ children }) => {
         await fetchDbData();
         return { success: true, data };
       }
-      console.error('[Approval API Error]', { status: res.status, requestId, error: data?.error, message: data?.message });
       showToast({
         type: 'error',
-        title: `Approval Failed (${res.status})`,
-        message: data?.message || `Could not approve request (HTTP ${res.status}).`,
+        title: 'Approval Failed',
+        message: data?.message || 'Could not approve request.',
       });
-      return { success: false, status: res.status, message: data?.message || 'Approval failed.' };
+      return { success: false, message: data?.message || 'Approval failed.' };
     } catch (err) {
-      console.error('[Approval Network Error]', { requestId, status: err?.status, message: err.message });
-      showToast({ type: 'error', title: 'Approval Request Error', message: err.message });
-      return { success: false, status: err?.status || 0, message: err.message };
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
     }
   }, [fetchDbData, showToast]);
 
@@ -211,26 +210,25 @@ export const DbProvider = ({ children }) => {
         body: JSON.stringify({ requestId, reason }),
       });
       if (res.ok && data?.success) {
+        // Optimistically remove from queue
         setApprovalQueue((prev) => prev.filter((r) => r.requestId !== requestId));
         showToast({
           type: 'info',
           title: 'Request Rejected',
-          message: data.message || 'Request rejected and moved to Rejected Orders Queue.',
+          message: data.message || 'Request rejected and removed from queue.',
         });
         await fetchDbData();
         return { success: true, data };
       }
-      console.error('[Rejection API Error]', { status: res.status, requestId, error: data?.error, message: data?.message });
       showToast({
         type: 'error',
-        title: `Rejection Failed (${res.status})`,
-        message: data?.message || `Could not reject request (HTTP ${res.status}).`,
+        title: 'Rejection Failed',
+        message: data?.message || 'Could not reject request.',
       });
-      return { success: false, status: res.status, message: data?.message || 'Rejection failed.' };
+      return { success: false, message: data?.message || 'Rejection failed.' };
     } catch (err) {
-      console.error('[Rejection Network Error]', { requestId, status: err?.status, message: err.message });
-      showToast({ type: 'error', title: 'Rejection Request Error', message: err.message });
-      return { success: false, status: err?.status || 0, message: err.message };
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
     }
   }, [fetchDbData, showToast]);
 

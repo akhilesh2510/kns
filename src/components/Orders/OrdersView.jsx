@@ -127,20 +127,12 @@ export const OrdersView = ({ onNavigateToPlanning }) => {
       variant: 'success'
     });
     if (isConfirmed) {
-      const res = await approveOrder(order.id, 'Approved by Admin', currentUser);
-      if (res && res.success) {
-        showToast({
-          type: 'insert',
-          title: 'Order Approved',
-          message: `Order ${order.id} approved by Admin and released into the Order Module.`
-        });
-      } else {
-        showToast({
-          type: 'error',
-          title: 'Approval Failed',
-          message: res?.message || `Could not approve Order ${order.id}. Please try again.`
-        });
-      }
+      approveOrder(order.id, 'Approved by Admin', currentUser);
+      showToast({
+        type: 'insert',
+        title: 'Order Approved',
+        message: `Order ${order.id} approved by Admin and released into the Order Module.`
+      });
     }
   };
 
@@ -160,20 +152,12 @@ export const OrdersView = ({ onNavigateToPlanning }) => {
       variant: 'danger'
     });
     if (reason !== null) {
-      const res = await rejectOrder(order.id, reason, currentUser);
-      if (res && res.success) {
-        showToast({
-          type: 'error',
-          title: 'Order Rejected',
-          message: `Order ${order.id} has been rejected by Admin.`
-        });
-      } else {
-        showToast({
-          type: 'error',
-          title: 'Rejection Failed',
-          message: res?.message || `Could not reject Order ${order.id}. Please try again.`
-        });
-      }
+      rejectOrder(order.id, reason, currentUser);
+      showToast({
+        type: 'error',
+        title: 'Order Rejected',
+        message: `Order ${order.id} has been rejected by Admin.`
+      });
     }
   };
 

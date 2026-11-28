@@ -19,24 +19,15 @@ import { handleDbApiRequest } from './dbApiHandler.js';
 const PORT = parseInt(process.env.PORT || '5000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 
-function normalizeOrigin(val) {
-  return String(val || '').trim().replace(/\/+$/, '');
-}
-
 function getCorsHeaders(req) {
   const allowedOriginEnv = process.env.ALLOWED_ORIGIN || '';
-  const requestOrigin = normalizeOrigin(req.headers.origin || '');
+  const requestOrigin = req.headers.origin || '';
 
   let origin = '*';
   if (allowedOriginEnv && allowedOriginEnv.trim()) {
-    const list = allowedOriginEnv
-      .split(',')
-      .map((s) => normalizeOrigin(s))
-      .filter(Boolean);
-    if (list.includes('*')) {
+    const list = allowedOriginEnv.split(',').map((s) => s.trim()).filter(Boolean);
+    if (list.includes(requestOrigin) || list.includes('*')) {
       origin = requestOrigin || '*';
-    } else if (requestOrigin && list.includes(requestOrigin)) {
-      origin = requestOrigin;
     } else if (list.length > 0) {
       origin = list[0];
     }
@@ -46,11 +37,9 @@ function getCorsHeaders(req) {
 
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
       'Content-Type, Authorization, x-user-role, x-user-id, x-user-email, Cache-Control',
-    'Access-Control-Allow-Credentials': 'true',
-    'Vary': 'Origin',
     'Access-Control-Max-Age': '86400',
   };
 }

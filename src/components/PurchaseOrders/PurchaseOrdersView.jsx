@@ -119,18 +119,12 @@ export const PurchaseOrdersView = () => {
     });
     if (!ok) return;
 
-    const res = await approvePurchaseOrder(po.id, currentUser);
+    const res = approvePurchaseOrder(po.id, currentUser);
     if (res && res.success) {
       showToast({
         type: 'success',
         title: 'Purchase Order Approved',
         message: `PO ${po.poNumber} has been approved and officially added to active Purchase Orders.`
-      });
-    } else {
-      showToast({
-        type: 'error',
-        title: 'Approval Failed',
-        message: res?.message || `Could not approve PO ${po.poNumber}. Please try again.`
       });
     }
   };
@@ -152,18 +146,12 @@ export const PurchaseOrdersView = () => {
     });
     if (!reason) return;
 
-    const res = await rejectPurchaseOrder(po.id, reason, currentUser);
+    const res = rejectPurchaseOrder(po.id, reason, currentUser);
     if (res && res.success) {
       showToast({
         type: 'info',
         title: 'Purchase Order Rejected',
         message: `PO ${po.poNumber} has been rejected.`
-      });
-    } else {
-      showToast({
-        type: 'error',
-        title: 'Rejection Failed',
-        message: res?.message || `Could not reject PO ${po.poNumber}. Please try again.`
       });
     }
   };

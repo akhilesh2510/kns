@@ -627,20 +627,12 @@ export const OrderProvider = ({ children }) => {
 
   // Approve Order (Admin only): Moves order from 'Pending Approval' into active Order Pipeline
   const approveOrder = async (orderId, adminNotes = '', adminUser = null) => {
-    // If request exists in MongoDB approvalQueue, approve it through the API first
+    // If request exists in MongoDB approvalQueue, approve it through the API
     const queueItem = (approvalQueue || []).find(
       r => (r.referenceId === orderId || r.requestData?.id === orderId || r.requestData?.orderId === orderId) && r.status === 'pending'
     );
-    let handledByCentralQueue = false;
     if (queueItem && approveApprovalRequest) {
-      const apiRes = await approveApprovalRequest(queueItem.requestId, adminNotes);
-      if (!apiRes || !apiRes.success) {
-        return {
-          success: false,
-          message: apiRes?.message || `Failed to approve Order ${orderId} in database.`
-        };
-      }
-      handledByCentralQueue = true;
+      await approveApprovalRequest(queueItem.requestId, adminNotes);
     }
 
     let approvedOrderObj = null;
@@ -683,8 +675,8 @@ export const OrderProvider = ({ children }) => {
         });
       }
 
-      if (!handledByCentralQueue && logDbOperation) {
-        await logDbOperation({
+      if (logDbOperation) {
+        logDbOperation({
           entity: 'Order',
           operation: 'UPDATE',
           identifier: approvedOrderObj.id,
@@ -706,20 +698,12 @@ export const OrderProvider = ({ children }) => {
 
   // Reject Order (Admin only)
   const rejectOrder = async (orderId, rejectionReason = '', adminUser = null) => {
-    // If request exists in MongoDB approvalQueue, reject it through the API first
+    // If request exists in MongoDB approvalQueue, reject it through the API
     const queueItem = (approvalQueue || []).find(
       r => (r.referenceId === orderId || r.requestData?.id === orderId || r.requestData?.orderId === orderId) && r.status === 'pending'
     );
-    let handledByCentralQueue = false;
     if (queueItem && rejectApprovalRequest) {
-      const apiRes = await rejectApprovalRequest(queueItem.requestId, rejectionReason);
-      if (!apiRes || !apiRes.success) {
-        return {
-          success: false,
-          message: apiRes?.message || `Failed to reject Order ${orderId} in database.`
-        };
-      }
-      handledByCentralQueue = true;
+      await rejectApprovalRequest(queueItem.requestId, rejectionReason);
     }
 
     let rejectedOrderObj = null;
@@ -742,8 +726,8 @@ export const OrderProvider = ({ children }) => {
       return o;
     }));
 
-    if (!handledByCentralQueue && logDbOperation && rejectedOrderObj) {
-      await logDbOperation({
+    if (logDbOperation && rejectedOrderObj) {
+      logDbOperation({
         entity: 'Order',
         operation: 'UPDATE',
         identifier: rejectedOrderObj.id,
