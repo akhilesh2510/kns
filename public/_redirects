@@ -1,0 +1,5 @@
+/api/auth/*  /.netlify/functions/auth-api  200
+/api/auth    /.netlify/functions/auth-api  200
+/api/db/*    /.netlify/functions/db-api    200
+/api/db      /.netlify/functions/db-api    200
+/*           /index.html                   200

@@ -1,0 +1,435 @@
+/* ==========================================================================
+   Create Order Modal — Enterprise UI/UX & Typography System
+   ========================================================================== */
+
+/* Modal Content Solid Background (fixes background bleed-through) */
+.create-order-modal-container .modal-content {
+  background-color: var(--bg-card-solid, #292F35) !important;
+  border: 1px solid var(--border-color, #414950);
+  box-shadow: var(--shadow-lg, 0 14px 28px -4px rgba(0, 0, 0, 0.58));
+}
+
+/* Card Sections */
+.create-order-card {
+  padding: 1.15rem 1.35rem;
+  background-color: var(--bg-input, #22282E);
+  border: 1px solid var(--border-color, #414950);
+  border-radius: var(--radius-md, 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* Section Header Typography */
+.create-order-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 0.25rem;
+}
+
+.create-order-section-title {
+  font-size: 0.925rem;
+  font-weight: 700;
+  color: var(--text-primary, #F2F2EF);
+  letter-spacing: -0.01em;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.create-order-section-title svg {
+  color: var(--accent-primary, #E58B2A);
+  flex-shrink: 0;
+}
+
+/* Field Group & Labels Typography */
+.create-order-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0;
+}
+
+.create-order-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.775rem;
+  font-weight: 600;
+  color: var(--text-secondary, #B5BBC2);
+  letter-spacing: 0.015em;
+  text-transform: uppercase;
+  margin: 0;
+  min-height: 18px;
+  line-height: 1.2;
+}
+
+.create-order-label-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.create-order-required-star {
+  color: var(--accent-primary, #E58B2A);
+  font-weight: 700;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+
+.create-order-label-helper {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--text-muted, #89939D);
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Input Fields & Textareas — Consistent Enterprise Heights & Spacing */
+.create-order-input,
+.create-order-select {
+  width: 100%;
+  height: 38px !important;
+  min-height: 38px !important;
+  max-height: 38px !important;
+  padding: 0 0.85rem !important;
+  font-size: 0.875rem !important;
+  font-weight: 500 !important;
+  font-family: inherit;
+  background-color: var(--bg-input, #22282E) !important;
+  color: var(--text-primary, #F2F2EF) !important;
+  border: 1px solid var(--border-color, #414950) !important;
+  border-radius: var(--radius-md, 8px) !important;
+  outline: none !important;
+  box-sizing: border-box !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease !important;
+}
+
+.create-order-input::placeholder,
+.create-order-textarea::placeholder {
+  color: var(--text-muted, #89939D) !important;
+  font-weight: 400 !important;
+  opacity: 0.75 !important;
+}
+
+.create-order-input:hover,
+.create-order-select:hover,
+.create-order-textarea:hover,
+.form-dropdown-trigger:hover {
+  border-color: var(--accent-border, rgba(245, 185, 92, 0.42)) !important;
+}
+
+.create-order-input:focus,
+.create-order-select:focus,
+.create-order-textarea:focus,
+.form-dropdown-trigger:focus {
+  border-color: var(--border-focus, #E58B2A) !important;
+  box-shadow: 0 0 0 3px var(--accent-glow, rgba(229, 139, 42, 0.24)) !important;
+  background-color: var(--bg-card, #292F35) !important;
+}
+
+/* Monospace Coding for Codes, GSTIN, Coil No */
+.create-order-mono {
+  font-family: 'SF Mono', 'Roboto Mono', 'Cascadia Code', Menlo, monospace !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.03em !important;
+}
+
+/* Fix Native Select Double Arrow Glitch & Spacing */
+.create-order-select,
+select.select-field {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 0.75rem center !important;
+  background-size: 14px 14px !important;
+  padding-right: 2.35rem !important;
+  cursor: pointer !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+select::-ms-expand {
+  display: none !important;
+}
+
+[data-theme='light'] .create-order-select,
+[data-theme='light'] select.select-field {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234b5563' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+}
+
+/* Textarea Field */
+.create-order-textarea {
+  width: 100%;
+  font-size: 0.85rem !important;
+  font-weight: 500 !important;
+  font-family: inherit;
+  background-color: var(--bg-input, #22282E) !important;
+  color: var(--text-primary, #F2F2EF) !important;
+  border: 1px solid var(--border-color, #414950) !important;
+  border-radius: var(--radius-md, 8px) !important;
+  padding: 0.65rem 0.85rem !important;
+  line-height: 1.45 !important;
+  outline: none !important;
+  box-sizing: border-box !important;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease !important;
+}
+
+/* Line Items Container & Card */
+.create-order-item-card {
+  padding: 1.15rem;
+  border-radius: var(--radius-md, 8px);
+  background-color: var(--bg-input, #22282E);
+  border: 1px solid var(--border-color, #414950);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.create-order-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.create-order-item-badge {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent-text, #F5B95C);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* ==========================================================================
+   PRICING & COST BREAKDOWN COMPONENT
+   ========================================================================== */
+
+.pricing-breakdown-card {
+  background-color: var(--bg-surface-elevated, #2D333B);
+  border: 1px solid var(--border-color, #414950);
+  border-radius: var(--radius-md, 8px);
+  padding: 0.95rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  box-sizing: border-box;
+}
+
+.pricing-breakdown-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding-bottom: 0.45rem;
+}
+
+.pricing-breakdown-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary, #B5BBC2);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pricing-breakdown-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(240px, 1.2fr);
+  gap: 1.15rem;
+  align-items: flex-end;
+}
+
+/* 3 Equal Input Fields */
+.pricing-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.pricing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.pricing-field-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted, #89939D);
+  text-transform: uppercase;
+  letter-spacing: 0.025em;
+  margin: 0;
+  min-height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pricing-field-input {
+  height: 38px !important;
+  min-height: 38px !important;
+  max-height: 38px !important;
+  padding: 0 0.85rem !important;
+  font-size: 0.875rem !important;
+  font-weight: 600 !important;
+  line-height: 38px !important;
+  background-color: var(--bg-input, #22282E) !important;
+  border: 1px solid var(--border-color, #414950) !important;
+  border-radius: var(--radius-md, 8px) !important;
+  color: var(--text-primary, #F2F2EF) !important;
+  font-variant-numeric: tabular-nums !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  appearance: textfield !important;
+  -moz-appearance: textfield !important;
+}
+
+.pricing-field-input:hover:not(:disabled) {
+  border-color: var(--text-muted, #89939D) !important;
+}
+
+.pricing-field-input:focus {
+  outline: none !important;
+  border-color: var(--accent-primary, #E58B2A) !important;
+  box-shadow: 0 0 0 2px rgba(229, 139, 42, 0.22) !important;
+}
+
+.pricing-field-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Remove default browser spinners from number inputs */
+.pricing-field-input::-webkit-inner-spin-button,
+.pricing-field-input::-webkit-outer-spin-button {
+  -webkit-appearance: none !important;
+  margin: 0 !important;
+  display: none !important;
+}
+
+/* Visually Distinct Summary Card */
+.pricing-summary-card {
+  background-color: var(--bg-input, #22282E);
+  border: 1px solid var(--border-color, #414950);
+  border-radius: var(--radius-md, 8px);
+  padding: 0.55rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.35rem;
+  box-sizing: border-box;
+  min-height: 59px;
+}
+
+.pricing-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  white-space: nowrap;
+}
+
+.pricing-summary-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted, #89939D);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.pricing-summary-val-secondary {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary, #F2F2EF);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.pricing-summary-unit {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-muted, #89939D);
+}
+
+.pricing-summary-divider {
+  height: 1px;
+  background-color: var(--border-color, #414950);
+  opacity: 0.6;
+}
+
+.pricing-summary-label-primary {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-secondary, #B5BBC2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pricing-summary-val-primary {
+  font-size: 1.25rem;
+  font-weight: 900;
+  color: var(--accent-primary, #E58B2A);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+  text-align: right;
+}
+
+/* Responsive Rules */
+@media (max-width: 860px) {
+  .pricing-breakdown-body {
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
+  }
+}
+
+@media (max-width: 580px) {
+  .pricing-inputs-grid {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+}
+
+/* Summary Card */
+.create-order-summary-box {
+  padding: 1.1rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background-color: var(--bg-input, #22282E);
+  border: 1px solid var(--border-color, #414950);
+  border-radius: var(--radius-md, 8px);
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.create-order-grand-total {
+  font-size: 1.55rem;
+  font-weight: 900;
+  color: var(--accent-primary, #E58B2A);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}

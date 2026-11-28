@@ -1,0 +1,365 @@
+/* ==========================================================================
+   INVENTORY MODULE — RESPONSIVE LAYOUT & MOBILE STYLES
+   Breakpoints:
+     - Mobile: <= 480px (Single column, full-width touch controls)
+     - Tablet: 481px – 768px (Flexible grids, wrapping toolbars)
+     - Desktop: >= 769px (Preserves original enterprise layout)
+   ========================================================================== */
+
+.inv-module-root {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* Header & Top Action Bar */
+.inv-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.inv-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  width: 100%;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+/* Summary Cards Grid */
+.inv-summary-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 1rem;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Segmented Navigation Tabs */
+.inv-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  background-color: var(--bg-secondary);
+  padding: 0.45rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-tabs-bar .inv-tab-ledger-btn {
+  margin-left: auto;
+}
+
+/* Search & Filter Toolbar */
+.inv-filter-toolbar {
+  padding: 1rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-search-wrap {
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 0;
+  width: 100%;
+}
+
+.inv-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+}
+
+.inv-filter-controls .select-field {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+/* Modal Form Grids & Containers */
+.inv-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-grid-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-grid-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-grid-auto {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 0.8rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* Inward Policy Section (ReceiveStockModal) */
+.inv-policy-card {
+  padding: 1rem;
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-policy-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.inv-policy-title {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1 1 200px;
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.inv-policy-title svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.inv-policy-badge {
+  font-size: 0.72rem;
+  padding: 0.25rem 0.6rem;
+  white-space: normal;
+  text-align: center;
+  max-width: 100%;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.inv-mode-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.inv-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.65rem 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 800;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.3;
+  height: auto;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+.inv-mode-btn svg {
+  flex-shrink: 0;
+}
+
+/* Warning / Error / Info Alert Boxes */
+.inv-alert-box {
+  padding: 0.85rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.inv-alert-box svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.inv-alert-box span {
+  min-width: 0;
+  flex: 1;
+}
+
+/* Summary Preview Card */
+.inv-summary-preview {
+  padding: 0.85rem 1.1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.inv-summary-preview-left {
+  min-width: 0;
+  flex: 1 1 220px;
+  word-break: break-word;
+}
+
+.inv-summary-preview-right {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+/* QR Code Modal Layout */
+.inv-qr-layout {
+  display: flex;
+  gap: 1.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+}
+
+.inv-qr-attrs {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem 1rem;
+  font-size: 0.85rem;
+}
+
+/* Tablet Breakpoint (<= 768px) */
+@media (max-width: 768px) {
+  .inv-tabs-bar .inv-tab-ledger-btn {
+    margin-left: 0;
+  }
+
+  .inv-grid-3col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Mobile Breakpoint (<= 560px, covers 320px to 480px cleanly) */
+@media (max-width: 560px) {
+  .inv-grid-2col,
+  .inv-grid-3col,
+  .inv-mode-toggle-grid,
+  .inv-qr-attrs {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+
+  .inv-policy-card {
+    padding: 0.8rem;
+  }
+
+  .inv-policy-title {
+    font-size: 0.84rem;
+  }
+
+  .inv-mode-btn {
+    padding: 0.65rem 0.75rem;
+    font-size: 0.8rem;
+  }
+
+  .inv-alert-box {
+    padding: 0.75rem;
+    font-size: 0.76rem;
+  }
+
+  .inv-summary-preview {
+    padding: 0.8rem;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .inv-summary-preview-right {
+    text-align: left;
+    width: 100%;
+    padding-top: 0.5rem;
+    border-top: 1px dashed var(--status-success-border);
+  }
+
+  .inv-qr-layout {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .inv-qr-attrs {
+    width: 100%;
+  }
+
+  .inv-filter-toolbar {
+    padding: 0.85rem;
+  }
+
+  .inv-tabs-bar .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    font-size: 0.76rem !important;
+    padding: 0.45rem 0.6rem !important;
+  }
+}

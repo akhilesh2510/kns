@@ -1,0 +1,761 @@
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { apiUrl, getAuthHeaders, safeFetchJson } from '../utils/api';
+
+const DbContext = createContext(null);
+
+export const DbProvider = ({ children }) => {
+  // Stored MongoDB URI (fallback or env)
+  const [dbUri, setDbUri] = useState(() => {
+    return localStorage.getItem('inventory_app_mongodb_uri') || '';
+  });
+
+  // DB Connection & Status
+  const [dbStatus, setDbStatus] = useState({
+    isConfigured: true,
+    isConnected: false,
+    uriMasked: '',
+    dbName: 'KNSPL',
+    host: '',
+    message: 'Connecting to MongoDB Atlas...',
+  });
+
+  // Map of items confirmed in MongoDB: { [identifier]: { isInDb: boolean, docId: string, timestamp: string } }
+  const [dbSyncedMap, setDbSyncedMap] = useState(() => {
+    try {
+      const saved = localStorage.getItem('inventory_app_db_synced_items_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch (e) {
+      return {};
+    }
+  });
+
+  // DB Counts reported by MongoDB
+  const [dbCounts, setDbCounts] = useState({
+    products: 0,
+    orders: 0,
+    purchaseOrders: 0,
+    approvalQueue: 0,
+  });
+
+  // Dedicated MongoDB-backed Approval Queue & Rejected Orders state
+  const [approvalQueue, setApprovalQueue] = useState([]);
+  const [rejectedOrders, setRejectedOrders] = useState([]);
+  const [latestDbData, setLatestDbData] = useState(null);
+
+  // Live database activity logs
+  const [dbLogs, setDbLogs] = useState(() => {
+    try {
+      const saved = localStorage.getItem('inventory_app_db_logs_v1');
+      return saved ? JSON.parse(saved) : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
+  // UI Toast
+  const [activeToast, setActiveToast] = useState(null);
+
+  // Modal open state
+  const [isDbModalOpen, setIsDbModalOpen] = useState(false);
+
+  // Sync mode: 'LIVE_DB' | 'LOCAL_OFFLINE'
+  const [dataMode, setDataMode] = useState('LIVE_DB');
+
+  useEffect(() => {
+    localStorage.setItem('inventory_app_db_synced_items_v1', JSON.stringify(dbSyncedMap));
+  }, [dbSyncedMap]);
+
+  useEffect(() => {
+    localStorage.setItem('inventory_app_db_logs_v1', JSON.stringify(dbLogs.slice(0, 100)));
+  }, [dbLogs]);
+
+  const showToast = useCallback((toastData) => {
+    const id = `toast-${Date.now()}`;
+    setActiveToast({ id, ...toastData });
+    setTimeout(() => {
+      setActiveToast((current) => (current?.id === id ? null : current));
+    }, 4500);
+  }, []);
+
+  // Fetch full data directly from MongoDB
+  const fetchDbData = useCallback(async () => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/data'), {
+        headers: getAuthHeaders(),
+      });
+      if (res.ok && data) {
+        if (data.isConnected) {
+          setDbStatus({
+            isConfigured: true,
+            isConnected: true,
+            dbName: data.dbName || 'KNSPL',
+            host: 'MongoDB Atlas',
+            message: `Connected to MongoDB Atlas (${data.dbName || 'KNSPL'})`,
+          });
+          setDbCounts(data.counts || { products: 0, orders: 0, purchaseOrders: 0, approvalQueue: 0, rejectedOrders: 0 });
+          setApprovalQueue(data.approvalQueue || []);
+          if (Array.isArray(data.rejectedOrders)) {
+            setRejectedOrders(data.rejectedOrders);
+          }
+
+          // Build confirmed in-db map from actual database documents
+          const confirmedMap = {};
+          (data.products || []).forEach((p) => {
+            if (p.sku) confirmedMap[p.sku] = { isInDb: true, docId: p._id, collection: 'products' };
+            if (p.coilNo) confirmedMap[p.coilNo] = { isInDb: true, docId: p._id, collection: 'products' };
+          });
+          (data.orders || []).forEach((o) => {
+            const key = o.orderId || o.id;
+            if (key) confirmedMap[key] = { isInDb: true, docId: o._id, collection: 'orders' };
+          });
+          (data.purchaseOrders || []).forEach((po) => {
+            const key = po.poNumber || po.id;
+            if (key) confirmedMap[key] = { isInDb: true, docId: po._id, collection: 'purchaseorders' };
+          });
+
+          setDbSyncedMap(confirmedMap);
+          setLatestDbData(data);
+          return data;
+        } else {
+          setDbStatus((prev) => ({
+            ...prev,
+            isConnected: false,
+            message: data.message || 'MongoDB not reachable',
+          }));
+        }
+      }
+    } catch (err) {
+      setDbStatus((prev) => ({
+        ...prev,
+        isConnected: false,
+        message: 'Offline / local mode',
+      }));
+    }
+    return null;
+  }, []);
+
+  // ── APPROVAL QUEUE METHODS (MongoDB-Backed) ────────────────────────────────
+  const fetchApprovalQueue = useCallback(async () => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue'), {
+        headers: getAuthHeaders(),
+      });
+      if (res.ok && data?.success) {
+        setApprovalQueue(data.requests || []);
+        return data.requests || [];
+      }
+    } catch (e) {
+      console.warn('[DbContext] Failed to fetch approval queue:', e.message);
+    }
+    return [];
+  }, []);
+
+  const submitApprovalRequest = useCallback(async (payload) => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue/submit'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+      });
+      if (res.ok && data?.success) {
+        await fetchApprovalQueue();
+        showToast({
+          type: 'info',
+          title: 'Request Sent for Admin Approval',
+          message: data.message || 'Approval request submitted to MongoDB.',
+        });
+        return { success: true, request: data.request };
+      }
+      return { success: false, message: data?.message || 'Failed to submit approval request.' };
+    } catch (err) {
+      return { success: false, message: err.message };
+    }
+  }, [fetchApprovalQueue, showToast]);
+
+  const approveApprovalRequest = useCallback(async (requestId, notes = '') => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue/approve'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requestId, notes }),
+      });
+      if (res.ok && data?.success) {
+        // Optimistically remove from queue
+        setApprovalQueue((prev) => prev.filter((r) => r.requestId !== requestId));
+        showToast({
+          type: 'success',
+          title: 'Approval Granted',
+          message: data.message || 'Request approved and business changes applied.',
+        });
+        await fetchDbData();
+        return { success: true, data };
+      }
+      showToast({
+        type: 'error',
+        title: 'Approval Failed',
+        message: data?.message || 'Could not approve request.',
+      });
+      return { success: false, message: data?.message || 'Approval failed.' };
+    } catch (err) {
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
+    }
+  }, [fetchDbData, showToast]);
+
+  const rejectApprovalRequest = useCallback(async (requestId, reason = '') => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue/reject'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requestId, reason }),
+      });
+      if (res.ok && data?.success) {
+        // Optimistically remove from queue
+        setApprovalQueue((prev) => prev.filter((r) => r.requestId !== requestId));
+        showToast({
+          type: 'info',
+          title: 'Request Rejected',
+          message: data.message || 'Request rejected and removed from queue.',
+        });
+        await fetchDbData();
+        return { success: true, data };
+      }
+      showToast({
+        type: 'error',
+        title: 'Rejection Failed',
+        message: data?.message || 'Could not reject request.',
+      });
+      return { success: false, message: data?.message || 'Rejection failed.' };
+    } catch (err) {
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
+    }
+  }, [fetchDbData, showToast]);
+
+  const fetchApprovalOrderDetail = useCallback(async ({ requestId, rejectedId, referenceId }) => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue/detail'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requestId, rejectedId, referenceId }),
+      });
+      if (res.ok && data?.success) {
+        return { success: true, ...data };
+      }
+      return { success: false, message: data?.message || 'Failed to load order details.' };
+    } catch (err) {
+      return { success: false, message: err.message };
+    }
+  }, []);
+
+  // ── REJECTED ORDERS QUEUE METHODS (MongoDB-Backed) ────────────────────────
+  const fetchRejectedOrders = useCallback(async () => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/rejected-orders'), {
+        headers: getAuthHeaders(),
+      });
+      if (res.ok && data?.success) {
+        setRejectedOrders(data.rejectedOrders || []);
+        return data.rejectedOrders || [];
+      }
+    } catch (e) {
+      console.warn('[DbContext] Failed to fetch rejected orders:', e.message);
+    }
+    return [];
+  }, []);
+
+  const updateRejectedOrder = useCallback(async (rejectedId, updatedOrderData) => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/rejected-orders/update'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ rejectedId, updatedOrderData }),
+      });
+      if (res.ok && data?.success) {
+        showToast({
+          type: 'info',
+          title: 'Changes Saved',
+          message: data.message || 'Rejected order draft updated in MongoDB.',
+        });
+        await fetchDbData();
+        return { success: true, rejectedOrder: data.rejectedOrder };
+      }
+      showToast({
+        type: 'error',
+        title: 'Save Failed',
+        message: data?.message || 'Could not update rejected order.',
+      });
+      return { success: false, message: data?.message || 'Update failed.' };
+    } catch (err) {
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
+    }
+  }, [fetchDbData, showToast]);
+
+  const resubmitRejectedOrder = useCallback(async (rejectedId, updatedOrderData, meta = {}) => {
+    try {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/rejected-orders/resubmit'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ rejectedId, updatedOrderData, ...meta }),
+      });
+      if (res.ok && data?.success) {
+        setRejectedOrders((prev) => prev.filter((r) => r.rejectedId !== rejectedId));
+        showToast({
+          type: 'success',
+          title: 'Resubmitted for Admin Approval',
+          message: data.message || 'Corrected order sent back to Centralized Approval Queue.',
+        });
+        await fetchDbData();
+        return { success: true, approvalRequest: data.approvalRequest };
+      }
+      showToast({
+        type: 'error',
+        title: 'Resubmission Failed',
+        message: data?.message || 'Could not resubmit order.',
+      });
+      return { success: false, message: data?.message || 'Resubmission failed.' };
+    } catch (err) {
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
+    }
+  }, [fetchDbData, showToast]);
+
+  // Safe migration of existing pending inward requests from localStorage to MongoDB
+  useEffect(() => {
+    const migrateLegacyPendingInwards = async () => {
+      try {
+        const legacyKey = 'kashi_nath_steel_pending_inwards_v1';
+        const saved = localStorage.getItem(legacyKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue/migrate-local'), {
+              method: 'POST',
+              headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ localInwards: parsed }),
+            });
+            if (res.ok && data?.success) {
+              console.log(`[Migration] Migrated ${data.migratedCount} local pending inwards to MongoDB`);
+              localStorage.removeItem(legacyKey);
+              await fetchDbData();
+            }
+          } else {
+            localStorage.removeItem(legacyKey);
+          }
+        }
+      } catch (err) {
+        console.warn('[Migration] Error migrating legacy pending inwards:', err);
+      }
+    };
+    migrateLegacyPendingInwards();
+  }, [fetchDbData]);
+
+  useEffect(() => {
+    fetchDbData();
+  }, [fetchDbData]);
+
+  // Push local items to MongoDB
+  const syncLocalToDb = async (localData) => {
+    try {
+      const res = await fetch(apiUrl('/api/db/sync-local-to-db'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(localData),
+      });
+      const result = await res.json();
+      if (result.success) {
+        showToast({
+          type: 'success',
+          title: 'MongoDB Synchronized',
+          message: result.message,
+        });
+        await fetchDbData();
+      } else {
+        showToast({
+          type: 'error',
+          title: 'Sync Failed',
+          message: result.message,
+        });
+      }
+      return result;
+    } catch (err) {
+      showToast({ type: 'error', title: 'Network Error', message: err.message });
+      return { success: false, message: err.message };
+    }
+  };
+
+  // Test DB connection
+  const testConnection = async (targetUri) => {
+    try {
+      const res = await fetch(apiUrl('/api/db/test'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ uri: targetUri || dbUri }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setDbStatus({
+          isConfigured: true,
+          isConnected: true,
+          dbName: data.dbName || 'KNSPL',
+          host: data.host || 'MongoDB Atlas',
+          message: data.message,
+        });
+        showToast({
+          type: 'success',
+          title: 'MongoDB Connected',
+          message: data.message,
+        });
+        fetchDbData();
+      } else {
+        setDbStatus((prev) => ({
+          ...prev,
+          isConnected: false,
+          message: data.message,
+        }));
+        showToast({
+          type: 'warning',
+          title: 'Connection Test Failed',
+          message: data.message,
+        });
+      }
+      return data;
+    } catch (err) {
+      const msg = `Connection error: ${err.message}`;
+      showToast({ type: 'error', title: 'Connection Error', message: msg });
+      return { success: false, message: msg };
+    }
+  };
+
+  // Save new MongoDB URI
+  const saveMongoUri = async (newUri) => {
+    const trimmed = (newUri || '').trim();
+    setDbUri(trimmed);
+    localStorage.setItem('inventory_app_mongodb_uri', trimmed);
+
+    try {
+      const res = await fetch(apiUrl('/api/db/save-uri'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ uri: trimmed }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast({
+          type: 'success',
+          title: 'MongoDB URI Saved',
+          message: 'Saved to .env file!',
+        });
+        testConnection(trimmed);
+      }
+      return data;
+    } catch (err) {
+      showToast({
+        type: 'info',
+        title: 'URI Saved Locally',
+        message: 'Saved in browser storage for session.',
+      });
+      return { success: true };
+    }
+  };
+
+  // Log and execute DB operations (INSERT, UPDATE, DELETE)
+  const logDbOperation = async ({
+    entity,
+    operation = 'INSERT',
+    identifier,
+    name,
+    payload,
+  }) => {
+    const key = identifier || payload?.sku || payload?.orderId || payload?.poNumber || payload?.id || `item-${Date.now()}`;
+    const displayName = name || payload?.name || payload?.customerName || payload?.vendorName || key;
+
+    let isInDb = false;
+    let dbMessage = '';
+    let docId = null;
+    let targetCollection = (entity || 'records').toLowerCase() + 's';
+
+    try {
+      if (operation === 'DELETE') {
+        const res = await fetch(apiUrl('/api/db/delete'), {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            entity,
+            identifier: key,
+            uri: dbUri,
+          }),
+        });
+
+        if (res.ok) {
+          const result = await res.json();
+          isInDb = false;
+          dbMessage = result.message || '';
+          if (result.collection) targetCollection = result.collection;
+        } else {
+          dbMessage = 'API endpoint returned non-200. Removed from local storage only.';
+        }
+      } else if (operation === 'UPDATE') {
+        const res = await fetch(apiUrl('/api/db/update'), {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            entity,
+            identifier: key,
+            data: payload,
+            uri: dbUri,
+          }),
+        });
+
+        if (res.ok) {
+          const result = await res.json();
+          isInDb = Boolean(result.isInDb);
+          dbMessage = result.message || '';
+          docId = result.docId || null;
+          if (result.collection) targetCollection = result.collection;
+        } else {
+          dbMessage = 'API endpoint returned non-200. Updated in local storage.';
+        }
+      } else {
+        // Default: INSERT
+        const res = await fetch(apiUrl('/api/db/insert'), {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            entity,
+            data: payload,
+            uri: dbUri,
+          }),
+        });
+
+        if (res.ok) {
+          const result = await res.json();
+          isInDb = Boolean(result.isInDb);
+          dbMessage = result.message || '';
+          docId = result.docId || null;
+          if (result.collection) targetCollection = result.collection;
+        } else {
+          dbMessage = 'API endpoint returned non-200. Saved in local storage.';
+        }
+      }
+    } catch (err) {
+      dbMessage = `Error contacting MongoDB: ${err.message}. Retained locally.`;
+    }
+
+    const logStatus = operation === 'DELETE' 
+      ? (dbMessage.includes('Successfully deleted') ? 'DELETED_FROM_DB' : 'REMOVED_LOCALLY')
+      : (isInDb ? (operation === 'UPDATE' ? 'UPDATED_IN_DB' : 'INSERTED_IN_DB') : 'SAVED_LOCALLY');
+
+    const logEntry = {
+      id: `db-log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      entity,
+      operation,
+      identifier: key,
+      name: displayName,
+      status: logStatus,
+      isInDb,
+      collection: targetCollection,
+      docId,
+      message: dbMessage,
+      payload,
+    };
+
+    setDbSyncedMap((prev) => {
+      const next = { ...prev };
+      if (operation === 'DELETE') {
+        delete next[key];
+      } else {
+        next[key] = {
+          isInDb,
+          status: logStatus,
+          timestamp: new Date().toISOString(),
+          collection: targetCollection,
+        };
+      }
+      return next;
+    });
+
+    setDbLogs((prev) => [logEntry, ...prev]);
+
+    const friendlyEntities = {
+      PurchaseOrder: 'Purchase Order',
+      Product: 'Inventory Item',
+      Order: 'Customer Order',
+      PlanJob: 'Production Plan',
+      Job: 'Production Job',
+    };
+    const entityLabel = friendlyEntities[entity] || entity;
+
+    if (operation === 'DELETE') {
+      showToast({
+        type: 'delete',
+        title: `${entityLabel} Deleted`,
+        message: `${displayName} was removed successfully.`,
+      });
+      fetchDbData();
+    } else if (operation === 'UPDATE') {
+      showToast({
+        type: 'update',
+        title: `${entityLabel} Updated`,
+        message: `${displayName} was updated successfully.`,
+      });
+      fetchDbData();
+    } else {
+      showToast({
+        type: 'create',
+        title: `${entityLabel} Saved`,
+        message: `${displayName} was saved successfully.`,
+      });
+      fetchDbData();
+    }
+
+    return logEntry;
+  };
+
+  const isItemInDb = (identifier) => {
+    if (!identifier) return false;
+    return Boolean(dbSyncedMap[identifier]?.isInDb);
+  };
+
+  const getItemDbStatus = (identifier) => {
+    if (!identifier) return null;
+    return dbSyncedMap[identifier] || null;
+  };
+
+  const clearDbLogs = () => {
+    setDbLogs([]);
+    localStorage.removeItem('inventory_app_db_logs_v1');
+    showToast({
+      type: 'info',
+      title: 'Logs Cleared',
+      message: 'All activity logs have been cleared.',
+    });
+  };
+
+  // Permanently wipe all application data collections in MongoDB via backend API
+  const wipeDatabase = async (user) => {
+    try {
+      const res = await fetch(apiUrl('/api/db/wipe'), {
+        method: 'POST',
+        headers: getAuthHeaders({
+          'Content-Type': 'application/json',
+          'x-user-role': user?.role || '',
+          'x-user-id': user?.id || '',
+          'x-user-email': user?.email || '',
+        }),
+        body: JSON.stringify({
+          requestedBy: {
+            id: user?.id || '',
+            name: user?.name || '',
+            email: user?.email || '',
+            role: user?.role || '',
+          },
+        }),
+      });
+
+      let result = null;
+      try {
+        result = await res.json();
+      } catch {
+        result = null;
+      }
+
+      if (!res.ok || !result?.success) {
+        const errMsg = result?.message || `Database wipe failed (HTTP ${res.status}).`;
+        showToast({
+          type: 'error',
+          title: 'Database Wipe Failed',
+          message: errMsg,
+        });
+        return { success: false, message: errMsg };
+      }
+
+      // Reset DB sync tracking and activity logs only after confirmed database wipe
+      setDbSyncedMap({});
+      setDbLogs([]);
+      setDbCounts({
+        products: 0,
+        orders: 0,
+        purchaseOrders: 0,
+        customers: 0,
+        vendors: 0,
+        inwardLogs: 0,
+        productionLogs: 0,
+        sheetsLedgers: 0,
+      });
+      localStorage.removeItem('inventory_app_db_synced_items_v1');
+      localStorage.removeItem('inventory_app_db_logs_v1');
+
+      await fetchDbData();
+
+      showToast({
+        type: 'success',
+        title: 'Database Wiped',
+        message: result.message || 'All application data has been deleted from the database.',
+      });
+
+      return result;
+    } catch (err) {
+      const errMsg = `Database connection error: ${err.message}`;
+      showToast({
+        type: 'error',
+        title: 'Database Wipe Failed',
+        message: errMsg,
+      });
+      return { success: false, message: errMsg };
+    }
+  };
+
+  return (
+    <DbContext.Provider
+      value={{
+        dbUri,
+        dbStatus,
+        dbCounts,
+        dbLogs,
+        dbSyncedMap,
+        activeToast,
+        setActiveToast,
+        isDbModalOpen,
+        dataMode,
+        setDataMode,
+        setIsDbModalOpen,
+        showToast,
+        fetchDbData,
+        testConnection,
+        saveMongoUri,
+        syncLocalToDb,
+        logDbOperation,
+        isItemInDb,
+        getItemDbStatus,
+        clearDbLogs,
+        wipeDatabase,
+        approvalQueue,
+        setApprovalQueue,
+        rejectedOrders,
+        setRejectedOrders,
+        latestDbData,
+        fetchApprovalQueue,
+        submitApprovalRequest,
+        approveApprovalRequest,
+        rejectApprovalRequest,
+        fetchRejectedOrders,
+        updateRejectedOrder,
+        resubmitRejectedOrder,
+        fetchApprovalOrderDetail,
+      }}
+    >
+      {children}
+    </DbContext.Provider>
+  );
+};
+
+export const useDb = () => {
+  const context = useContext(DbContext);
+  if (!context) {
+    throw new Error('useDb must be used within a DbProvider');
+  }
+  return context;
+};

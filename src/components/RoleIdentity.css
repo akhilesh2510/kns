@@ -1,0 +1,126 @@
+/* Premium Unified Role Identity Component */
+
+.role-identity-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.35rem 0.75rem;
+  height: 42px;
+  box-sizing: border-box;
+  background-color: var(--bg-input, #161920);
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  color: #eeeeee;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+[data-theme='light'] .role-identity-card {
+  background-color: var(--bg-card, #ffffff);
+  border-color: var(--border-color, #e2e8f0);
+  color: var(--text-primary, #0f172a);
+}
+
+/* Rounded-square icon container */
+.role-identity-icon-box {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Typography and text hierarchy */
+.role-identity-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.1rem;
+  text-align: left;
+  min-width: 0;
+}
+
+.role-identity-heading-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  line-height: 1.15;
+}
+
+.role-identity-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #eeeeee;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+[data-theme='light'] .role-identity-title {
+  color: var(--text-primary, #0f172a);
+}
+
+/* Subtle active status indicator dot */
+.role-identity-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: #22c55e;
+  box-shadow: 0 0 5px rgba(34, 197, 94, 0.5);
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+/* Subtle secondary description */
+.role-identity-subtitle {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: #94a3b8;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  line-height: 1.15;
+}
+
+[data-theme='light'] .role-identity-subtitle {
+  color: #64748b;
+}
+
+/* Compact variant for denser layouts */
+.role-identity-card.compact {
+  height: 36px;
+  padding: 0.25rem 0.6rem;
+  gap: 0.5rem;
+}
+
+.role-identity-card.compact .role-identity-icon-box {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 6px;
+}
+
+/* Responsive adjustments across breakpoints */
+@media (max-width: 768px) {
+  .role-identity-card {
+    height: 38px;
+    padding: 0.28rem 0.6rem;
+    gap: 0.5rem;
+  }
+
+  .role-identity-icon-box {
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+  }
+
+  .role-identity-subtitle {
+    display: none;
+  }
+}
