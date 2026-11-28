@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User.js';
 import { connectDB } from '../models/db.js';
+import { logger } from './logger.js';
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
@@ -266,7 +267,7 @@ function errorResponse(statusCode, message, extra = {}) {
   });
 }
 
-export async function handleAuthRequest({ url, method, headers = {}, body = {} }) {
+export async function handleAuthRequest({ url, method, headers = {}, body = {}, requestId = null }) {
   const normalizedUrl = url.split('?')[0].replace(/\/+$/, '') || '/api/auth';
 
   // Support POST /api/auth/login or POST /api/auth
@@ -285,6 +286,13 @@ export async function handleAuthRequest({ url, method, headers = {}, body = {} }
     const rateKey = getRateLimitKey(getClientIp(headers), identifier);
     const rateStatus = checkRateLimit(rateKey);
     if (rateStatus.limited) {
+      logger.warn('auth', 'login_rate_limited', `Login rate limit exceeded for identifier`, {
+        requestId,
+        httpMethod: method,
+        endpoint: normalizedUrl,
+        statusCode: 429,
+        metadata: { identifier, retryAfterSeconds: rateStatus.retryAfterSeconds },
+      });
       return errorResponse(
         429,
         `Too many failed login attempts. Please try again in ${rateStatus.retryAfterSeconds} seconds.`,
@@ -300,6 +308,13 @@ export async function handleAuthRequest({ url, method, headers = {}, body = {} }
 
       if (!isValid) {
         recordFailedAttempt(rateKey);
+        logger.warn('auth', 'login_failed', `Invalid password attempt for role ${profile.role}`, {
+          requestId,
+          httpMethod: method,
+          endpoint: normalizedUrl,
+          statusCode: 401,
+          metadata: { role: profile.role, identifier },
+        });
         return errorResponse(401, 'Incorrect password. Please verify and try again.');
       }
 
@@ -315,6 +330,15 @@ export async function handleAuthRequest({ url, method, headers = {}, body = {} }
       };
 
       const token = createSessionToken(safeUser);
+
+      logger.info('auth', 'login_success', `User authenticated as ${safeUser.role}`, {
+        requestId,
+        httpMethod: method,
+        endpoint: normalizedUrl,
+        statusCode: 200,
+        userRole: safeUser.role,
+        userId: safeUser.id,
+      });
 
       return jsonResult(200, {
         success: true,

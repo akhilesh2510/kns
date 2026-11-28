@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { logger } from '../server/logger.js';
 
 /**
  * Global connection cache for serverless environments (Netlify Functions)
@@ -7,7 +8,32 @@ import mongoose from 'mongoose';
 let cached = globalThis.mongoose;
 
 if (!cached) {
-  cached = globalThis.mongoose = { conn: null, promise: null };
+  cached = globalThis.mongoose = { conn: null, promise: null, listenersAttached: false };
+}
+
+function attachConnectionListeners() {
+  if (cached.listenersAttached) return;
+  cached.listenersAttached = true;
+
+  mongoose.connection.on('connected', () => {
+    logger.info('mongodb', 'connection_established', 'MongoDB connection established', {
+      metadata: { dbName: mongoose.connection.name || 'KNSPL' },
+    });
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    logger.warn('mongodb', 'connection_lost', 'MongoDB connection disconnected');
+  });
+
+  mongoose.connection.on('reconnected', () => {
+    logger.info('mongodb', 'connection_reconnected', 'MongoDB connection re-established');
+  });
+
+  mongoose.connection.on('error', (err) => {
+    logger.error('mongodb', 'connection_error', err?.message || 'MongoDB connection error', {
+      error: err,
+    });
+  });
 }
 
 /**
@@ -62,10 +88,10 @@ export async function connectDB(customUri) {
     socketTimeoutMS: 45000,
   };
 
-  console.log('🔄 [MongoDB] Connecting to database...');
+  attachConnectionListeners();
+  logger.info('mongodb', 'connection_initiated', 'Initiating MongoDB connection');
   cached.promise = mongoose.connect(uri, opts).then((m) => {
     cached.conn = m;
-    console.log(`✅ [MongoDB] Connected successfully to: ${m.connection.name || 'database'}`);
     return m;
   });
 
@@ -74,7 +100,9 @@ export async function connectDB(customUri) {
   } catch (e) {
     cached.promise = null;
     cached.conn = null;
-    console.error('❌ [MongoDB] Connection error:', e.message);
+    logger.error('mongodb', 'connection_failed', `MongoDB connection failed: ${e.message}`, {
+      error: e,
+    });
     throw e;
   }
 

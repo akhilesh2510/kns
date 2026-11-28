@@ -12,12 +12,16 @@
 
 import 'dotenv/config';
 import http from 'node:http';
+import mongoose from 'mongoose';
 import { connectDB } from '../models/db.js';
 import { handleAuthRequest } from './authHandler.js';
 import { handleDbApiRequest } from './dbApiHandler.js';
+import { handleLogsRequest } from './logsHandler.js';
+import { getEnvironmentName, logger, validateOrGenerateRequestId } from './logger.js';
 
 const PORT = parseInt(process.env.PORT || '5000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
+const APP_VERSION = process.env.RENDER_GIT_COMMIT?.slice(0, 7) || process.env.npm_package_version || '1.0.0';
 
 function normalizeOrigin(val) {
   return String(val || '').trim().replace(/\/+$/, '');
@@ -48,7 +52,8 @@ function getCorsHeaders(req) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Authorization, x-user-role, x-user-id, x-user-email, Cache-Control',
+      'Content-Type, Authorization, x-user-role, x-user-id, x-user-email, X-Request-ID, Cache-Control',
+    'Access-Control-Expose-Headers': 'X-Request-ID',
     'Access-Control-Allow-Credentials': 'true',
     'Vary': 'Origin',
     'Access-Control-Max-Age': '86400',
@@ -78,46 +83,91 @@ function parseJsonBody(req) {
   });
 }
 
-function sendResponse(res, statusCode, payload, corsHeaders) {
-  res.writeHead(statusCode, {
+function sendResponse(res, statusCode, payload, corsHeaders, requestId) {
+  const headers = {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
     ...corsHeaders,
-  });
+  };
+  if (requestId) {
+    headers['X-Request-ID'] = requestId;
+  }
+  res.writeHead(statusCode, headers);
   res.end(JSON.stringify(payload));
+}
+
+async function checkDatabaseHealth() {
+  const readyState = mongoose.connection.readyState;
+  if (readyState !== 1 || !mongoose.connection.db) {
+    return { connected: false, status: 'DISCONNECTED', pingMs: null, dbName: null };
+  }
+  const start = Date.now();
+  try {
+    await Promise.race([
+      mongoose.connection.db.admin().ping(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('DB ping timeout')), 3000)),
+    ]);
+    return {
+      connected: true,
+      status: 'CONNECTED',
+      pingMs: Date.now() - start,
+      dbName: mongoose.connection.name || 'KNSPL',
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      status: 'DEGRADED',
+      pingMs: Date.now() - start,
+      dbName: mongoose.connection.name || null,
+    };
+  }
 }
 
 const server = http.createServer(async (req, res) => {
   const corsHeaders = getCorsHeaders(req);
+  const requestId = validateOrGenerateRequestId(req.headers['x-request-id']);
+  const startMs = Date.now();
 
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { ...corsHeaders, 'Content-Length': '0' });
+    res.writeHead(204, { ...corsHeaders, 'X-Request-ID': requestId, 'Content-Length': '0' });
     return res.end();
   }
 
   const rawUrl = req.url || '/';
   const urlPath = rawUrl.split('?')[0].replace(/\/+$/, '') || '/';
 
-  // Health check endpoint
-  if (urlPath === '/api/health' || urlPath === '/health') {
+  // Health & readiness check endpoints
+  if (urlPath === '/api/health' || urlPath === '/health' || urlPath === '/api/health/ready') {
+    const dbHealth = await checkDatabaseHealth();
+    const isHealthy = dbHealth.connected;
     return sendResponse(
       res,
-      200,
+      isHealthy ? 200 : 503,
       {
-        status: 'OK',
+        status: isHealthy ? 'OK' : 'UNHEALTHY',
         service: 'Kashi Nath Steels API',
+        environment: getEnvironmentName(),
+        version: APP_VERSION,
         uptimeSeconds: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
+        database: {
+          status: dbHealth.status,
+          pingMs: dbHealth.pingMs,
+          dbName: dbHealth.dbName,
+        },
+        requestId,
       },
-      corsHeaders
+      corsHeaders,
+      requestId
     );
   }
 
   const isAuthRoute = urlPath === '/api/auth' || urlPath.startsWith('/api/auth/');
   const isDbRoute = urlPath === '/api/db' || urlPath.startsWith('/api/db/');
+  const isLogsRoute = urlPath === '/api/logs' || urlPath.startsWith('/api/logs/');
 
-  if (!isAuthRoute && !isDbRoute) {
+  if (!isAuthRoute && !isDbRoute && !isLogsRoute) {
     return sendResponse(
       res,
       404,
@@ -125,24 +175,49 @@ const server = http.createServer(async (req, res) => {
         success: false,
         error: 'NOT_FOUND',
         message: `Endpoint not found: ${req.method} ${urlPath}`,
+        requestId,
       },
-      corsHeaders
+      corsHeaders,
+      requestId
     );
   }
 
   const body = req.method === 'POST' ? await parseJsonBody(req) : {};
-  const handlerFn = isAuthRoute ? handleAuthRequest : handleDbApiRequest;
+  const handlerFn = isAuthRoute
+    ? handleAuthRequest
+    : isLogsRoute
+    ? handleLogsRequest
+    : handleDbApiRequest;
 
   try {
     const result = await handlerFn({
       url: urlPath,
+      rawUrl,
       method: req.method,
       headers: req.headers || {},
       body,
+      requestId,
     });
 
+    const durationMs = Date.now() - startMs;
+
     if (result && result.handled) {
-      return sendResponse(res, result.statusCode, result.payload, corsHeaders);
+      if (urlPath !== '/api/logs/ingest') {
+        const level =
+          result.statusCode >= 500 ? 'error' : result.statusCode >= 400 ? 'warn' : 'info';
+        logger[level]('api', 'http_request', `${req.method} ${urlPath} -> ${result.statusCode}`, {
+          requestId,
+          httpMethod: req.method,
+          endpoint: urlPath,
+          statusCode: result.statusCode,
+          durationMs,
+        });
+      }
+      const payload =
+        result.payload && typeof result.payload === 'object' && !result.payload.requestId
+          ? { ...result.payload, requestId }
+          : result.payload;
+      return sendResponse(res, result.statusCode, payload, corsHeaders, requestId);
     }
 
     return sendResponse(
@@ -152,58 +227,74 @@ const server = http.createServer(async (req, res) => {
         success: false,
         error: 'ROUTE_NOT_HANDLED',
         message: `No handler registered for ${req.method} ${urlPath}`,
+        requestId,
       },
-      corsHeaders
+      corsHeaders,
+      requestId
     );
   } catch (err) {
-    console.error(`[Server Error] ${req.method} ${urlPath}:`, err.message);
+    const durationMs = Date.now() - startMs;
+    logger.error('api', 'unhandled_exception', `Unhandled server error on ${req.method} ${urlPath}: ${err.message}`, {
+      requestId,
+      httpMethod: req.method,
+      endpoint: urlPath,
+      statusCode: 500,
+      durationMs,
+      error: err,
+    });
     return sendResponse(
       res,
       500,
       {
         success: false,
         error: 'INTERNAL_SERVER_ERROR',
-        message: err.message,
+        message: 'An unexpected server error occurred. Please share the Request ID with Admin.',
+        requestId,
       },
-      corsHeaders
+      corsHeaders,
+      requestId
     );
   }
 });
 
 // Initialize database connection and start listening
 async function startServer() {
-  console.log('----------------------------------------------------');
-  console.log('🏭 Kashi Nath Steels Standalone Backend Service');
-  console.log('----------------------------------------------------');
+  logger.info('server', 'startup', 'Starting Kashi Nath Steels Standalone Backend Service', {
+    metadata: { host: HOST, port: PORT, version: APP_VERSION, environment: getEnvironmentName() },
+  });
 
   try {
     await connectDB();
-    console.log('✅ MongoDB Atlas connected successfully.');
   } catch (err) {
-    console.warn('⚠️  MongoDB connection notice:', err.message);
-    console.warn('👉 Server starting with local/fallback handling until DB is available.');
+    logger.warn('server', 'startup_db_warning', `Server starting without initial DB connection: ${err.message}`);
   }
 
   server.listen(PORT, HOST, () => {
-    console.log(`🚀 API Server running at: http://${HOST}:${PORT}`);
-    console.log(`📡 Health Check: http://${HOST}:${PORT}/api/health`);
-    console.log(`🔐 Auth Endpoints: http://${HOST}:${PORT}/api/auth/*`);
-    console.log(`📦 DB Endpoints: http://${HOST}:${PORT}/api/db/*`);
-    console.log('----------------------------------------------------');
+    logger.info('server', 'listening', `API Server listening on http://${HOST}:${PORT}`, {
+      metadata: { port: PORT, environment: getEnvironmentName() },
+    });
   });
 }
 
 // Graceful shutdown
-function shutdown() {
-  console.log('\n🛑 Shutting down server...');
+async function shutdown(signal) {
+  logger.info('server', 'shutdown', `Received ${signal}, shutting down server cleanly`);
+  await logger.flush();
   server.close(() => {
-    console.log('👋 Standalone server closed cleanly.');
     process.exit(0);
   });
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('uncaughtException', (err) => {
+  logger.fatal('server', 'uncaught_exception', `Uncaught exception: ${err.message}`, { error: err });
+  void logger.flush();
+});
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  logger.error('server', 'unhandled_rejection', `Unhandled promise rejection: ${err.message}`, { error: err });
+});
 
 startServer();
 

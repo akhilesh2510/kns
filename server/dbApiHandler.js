@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { connectDB, getMongoUri } from '../models/db.js';
 import { getAuthenticatedUser } from './authHandler.js';
+import { logger } from './logger.js';
 import { Product } from '../models/Product.js';
 import { Order } from '../models/Order.js';
 import { PurchaseOrder } from '../models/PurchaseOrder.js';
@@ -431,7 +432,7 @@ async function syncPendingDocsToApprovalQueue() {
  * Framework-agnostic handler for /api/db/* routes used by both Vite dev middleware
  * and Netlify serverless functions.
  */
-export async function handleDbApiRequest({ url, method, headers = {}, body = {} }) {
+export async function handleDbApiRequest({ url, method, headers = {}, body = {}, requestId: correlationId = null }) {
   if ((url === '/api/db/status' || url === '/api/db') && method === 'GET') {
     const currentUri = getActiveUri();
     const isConfigured = Boolean(
@@ -1255,6 +1256,12 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
   if (url === '/api/db/approval-queue/approve' && method === 'POST') {
     const sessionUser = getAuthenticatedUser(headers);
     if (!sessionUser) {
+      logger.warn('approval_queue', 'approve_unauthorized', 'Unauthenticated approval attempt', {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 401,
+      });
       return jsonResult(401, {
         success: false,
         error: 'UNAUTHORIZED',
@@ -1263,6 +1270,14 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
     }
 
     if (sessionUser.role !== 'Admin') {
+      logger.warn('approval_queue', 'approve_forbidden', `Non-admin role ${sessionUser.role} attempted approval`, {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 403,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+      });
       return jsonResult(403, {
         success: false,
         error: 'FORBIDDEN',
@@ -1272,12 +1287,29 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
 
     const { requestId, notes = '' } = body;
     if (!requestId) {
+      logger.warn('approval_queue', 'approve_validation_failed', 'Missing requestId in approval payload', {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 400,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+      });
       return jsonResult(400, {
         success: false,
         error: 'MISSING_REQUEST_ID',
         message: 'requestId is required.',
       });
     }
+
+    logger.info('approval_queue', 'approve_initiated', `Approval initiated for ${requestId}`, {
+      requestId: correlationId,
+      httpMethod: method,
+      endpoint: url,
+      userRole: sessionUser.role,
+      userId: sessionUser.id,
+      metadata: { approvalRequestId: requestId },
+    });
 
     const targetUri = getActiveUri();
     if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
@@ -1539,6 +1571,21 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
         // 5. Remove the request from approvalQueue ONLY after business operation succeeds
         await ApprovalQueue.deleteOne({ requestId });
 
+        logger.info('approval_queue', 'approve_succeeded', `Approved ${approvalReq.requestType} ${approvalReq.referenceId || requestId}`, {
+          requestId: correlationId,
+          httpMethod: method,
+          endpoint: url,
+          statusCode: 200,
+          userRole: sessionUser.role,
+          userId: sessionUser.id,
+          metadata: {
+            approvalRequestId: requestId,
+            requestType: approvalReq.requestType,
+            referenceId: approvalReq.referenceId,
+            finalStatus: businessResult?.status || 'Approved',
+          },
+        });
+
         return jsonResult(200, {
           success: true,
           message: `Approval request ${requestId} approved and business changes successfully applied!`,
@@ -1547,7 +1594,16 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
       } catch (opErr) {
         // Unlock on failure so it can be retried safely
         await ApprovalQueue.updateOne({ requestId }, { $set: { isProcessing: false } }).catch(() => {});
-        console.error(`[DB ApprovalQueue Error] Execution failed for ${requestId}:`, opErr.message);
+        logger.error('approval_queue', 'approve_execution_failed', `Approval execution failed for ${requestId}: ${opErr.message}`, {
+          requestId: correlationId,
+          httpMethod: method,
+          endpoint: url,
+          statusCode: 500,
+          userRole: sessionUser.role,
+          userId: sessionUser.id,
+          error: opErr,
+          metadata: { approvalRequestId: requestId },
+        });
         return jsonResult(500, {
           success: false,
           error: 'APPROVAL_EXECUTION_FAILED',
@@ -1555,6 +1611,16 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
         });
       }
     } catch (err) {
+      logger.error('approval_queue', 'approve_db_error', `Database error during approval of ${requestId}: ${err.message}`, {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 500,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+        error: err,
+        metadata: { approvalRequestId: requestId },
+      });
       return jsonResult(500, {
         success: false,
         error: err.message,
@@ -1709,12 +1775,38 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
       // Remove from approvalQueue ONLY after saving to rejectedOrders
       await ApprovalQueue.deleteOne({ requestId });
 
+      logger.info('approval_queue', 'reject_succeeded', `Rejected ${reqType} ${refId || requestId} and moved to Rejected Orders`, {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 200,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+        metadata: {
+          approvalRequestId: requestId,
+          requestType: reqType,
+          referenceId: refId,
+          hasReason: Boolean(reason && String(reason).trim()),
+          revisionNumber: nextRevisionNumber,
+        },
+      });
+
       return jsonResult(200, {
         success: true,
         message: `Request ${requestId} rejected and moved to Rejected Orders Queue.`,
         rejectedOrder: rejectedDoc.toObject(),
       });
     } catch (err) {
+      logger.error('approval_queue', 'reject_db_error', `Failed to reject approval request ${requestId}: ${err.message}`, {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 500,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+        error: err,
+        metadata: { approvalRequestId: requestId },
+      });
       return jsonResult(500, {
         success: false,
         error: err.message,
@@ -2068,6 +2160,21 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
         // 3. Remove from rejectedOrders ONLY after Order & ApprovalQueue succeed
         await RejectedOrder.deleteOne({ rejectedId });
 
+        logger.info('rejected_orders', 'resubmit_succeeded', `Resubmitted ${rejectedDoc.referenceId} (Revision #${rejectedDoc.revisionNumber || 1})`, {
+          requestId: correlationId,
+          httpMethod: method,
+          endpoint: url,
+          statusCode: 200,
+          userRole: sessionUser.role,
+          userId: sessionUser.id,
+          metadata: {
+            rejectedId,
+            referenceId: rejectedDoc.referenceId,
+            requestType: rejectedDoc.requestType,
+            revisionNumber: rejectedDoc.revisionNumber || 1,
+          },
+        });
+
         return jsonResult(200, {
           success: true,
           message: `${rejectedDoc.referenceId} (Revision #${rejectedDoc.revisionNumber || 1}) resubmitted for Admin approval!`,
@@ -2079,6 +2186,16 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {} 
         throw innerErr;
       }
     } catch (err) {
+      logger.error('rejected_orders', 'resubmit_failed', `Failed to resubmit rejected order ${rejectedId}: ${err.message}`, {
+        requestId: correlationId,
+        httpMethod: method,
+        endpoint: url,
+        statusCode: 500,
+        userRole: sessionUser.role,
+        userId: sessionUser.id,
+        error: err,
+        metadata: { rejectedId },
+      });
       return jsonResult(500, {
         success: false,
         error: err.message,

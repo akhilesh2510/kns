@@ -1,3 +1,5 @@
+import { generateRequestId, logger } from './logger.js';
+
 export const AUTH_TOKEN_STORAGE_KEY = 'inventory_app_auth_token_v1';
 export const API_BASE_URL_STORAGE_KEY = 'inventory_app_api_base_url';
 
@@ -53,19 +55,57 @@ export function getStoredAuthToken() {
 export function getAuthHeaders(extraHeaders = {}) {
   const token = getStoredAuthToken();
   return {
+    'X-Request-ID': generateRequestId(),
     ...extraHeaders,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 }
 
 export async function safeFetchJson(url, options = {}) {
+  const existingHeaders = options.headers || {};
+  const requestId =
+    existingHeaders['X-Request-ID'] ||
+    existingHeaders['x-request-id'] ||
+    options.requestId ||
+    generateRequestId();
+
+  const mergedOptions = {
+    ...options,
+    headers: {
+      ...existingHeaders,
+      'X-Request-ID': requestId,
+    },
+  };
+
+  const method = (mergedOptions.method || 'GET').toUpperCase();
+  const isLogEndpoint = String(url).includes('/api/logs/ingest');
+  const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
   let res;
   try {
-    res = await fetch(url, options);
+    res = await fetch(url, mergedOptions);
   } catch (err) {
-    throw new Error('Network connection failed. Unable to reach the server. Please check your internet connection.');
+    const durationMs =
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime;
+    if (!isLogEndpoint) {
+      logger.error('api_client', 'network_error', `Network failure on ${method} ${url}: ${err.message}`, {
+        requestId,
+        httpMethod: method,
+        endpoint: String(url),
+        durationMs,
+        error: err,
+      });
+    }
+    const netErr = new Error(
+      `Network connection failed (Request ID: ${requestId}). Unable to reach the server.`
+    );
+    netErr.requestId = requestId;
+    throw netErr;
   }
 
+  const durationMs =
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime;
+  const responseRequestId = res.headers.get('X-Request-ID') || requestId;
   const contentType = res.headers.get('content-type') || '';
 
   if (!contentType.includes('application/json')) {
@@ -76,14 +116,34 @@ export async function safeFetchJson(url, options = {}) {
       text.includes('<html');
     const err = new Error(
       isHtml || res.status === 404
-        ? `Backend API endpoint unavailable (${res.status}). Ensure backend functions or standalone server are running.`
-        : `Server returned non-JSON response (${res.status}).`
+        ? `Backend API endpoint unavailable (${res.status}). Request ID: ${responseRequestId}`
+        : `Server returned non-JSON response (${res.status}). Request ID: ${responseRequestId}`
     );
     err.status = res.status;
     err.isHtml = isHtml;
+    err.requestId = responseRequestId;
+    if (!isLogEndpoint) {
+      logger.error('api_client', 'non_json_response', err.message, {
+        requestId: responseRequestId,
+        httpMethod: method,
+        endpoint: String(url),
+        statusCode: res.status,
+        durationMs,
+      });
+    }
     throw err;
   }
 
   const data = await res.json();
-  return { res, data };
+  if (!res.ok && !isLogEndpoint) {
+    logger.warn('api_client', 'api_request_failed', `${method} ${url} failed with HTTP ${res.status}: ${data?.message || data?.error || 'Request failed'}`, {
+      requestId: data?.requestId || responseRequestId,
+      httpMethod: method,
+      endpoint: String(url),
+      statusCode: res.status,
+      durationMs,
+      metadata: { errorCode: data?.error },
+    });
+  }
+  return { res, data, requestId: data?.requestId || responseRequestId };
 }

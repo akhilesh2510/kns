@@ -1,18 +1,27 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { logger, generateRequestId } from '../../utils/logger';
 
 export class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, errorId: null };
   }
 
   static getDerivedStateFromError(error) {
-    return { hasError: true, error };
+    return { hasError: true, error, errorId: generateRequestId() };
   }
 
   componentDidCatch(error, errorInfo) {
-    console.error('ErrorBoundary caught an error:', error, errorInfo);
+    logger.fatal('react', 'error_boundary', error?.message || 'React component rendering error', {
+      requestId: this.state.errorId,
+      error,
+      metadata: {
+        componentName: this.props.title || 'UnknownModule',
+        componentStack: errorInfo?.componentStack?.slice(0, 1200),
+        route: typeof window !== 'undefined' ? window.location.pathname : '',
+      },
+    });
   }
 
   handleReload = () => {

@@ -10,7 +10,8 @@ import {
   X,
   Factory,
   ShieldCheck,
-  RotateCcw
+  RotateCcw,
+  Terminal
 } from 'lucide-react';
 import { useInventory } from '../context/InventoryContext';
 import { useOrders } from '../context/OrderContext';
@@ -115,6 +116,11 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
       id: 'reports', 
       label: 'PDF Reports & Audit', 
       icon: FileText 
+    }] : []),
+    ...(isAdmin ? [{
+      id: 'system_logs',
+      label: 'System Logs',
+      icon: Terminal
     }] : [])
   ];
 

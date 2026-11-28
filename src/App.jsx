@@ -13,7 +13,9 @@ import { PlanningView } from './components/Planning/PlanningView';
 import { ReportsView } from './components/Reports/ReportsView';
 import { ApprovalQueueView } from './components/Approvals/ApprovalQueueView';
 import { RejectedOrdersView } from './components/Approvals/RejectedOrdersView';
+import { SystemLogsView } from './components/Logs/SystemLogsView';
 import { ErrorBoundary } from './components/UI/ErrorBoundary';
+import { initGlobalErrorHandlers } from './utils/logger';
 import { useAuth } from './context/AuthContext';
 import { clearAllAppData } from './utils/clearAppData';
 import { DbProvider, useDb } from './context/DbContext';
@@ -33,12 +35,19 @@ function AppContent() {
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // If activeTab is 'reports' but user doesn't have report permission (Purchase/Sales), redirect to dashboard
+  // If activeTab is 'reports' or 'system_logs' without permission, redirect to dashboard
+  useEffect(() => {
+    initGlobalErrorHandlers();
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'reports' && !canViewReports) {
       setActiveTab('dashboard');
     }
-  }, [activeTab, canViewReports]);
+    if (activeTab === 'system_logs' && !isAdmin) {
+      setActiveTab('dashboard');
+    }
+  }, [activeTab, canViewReports, isAdmin]);
 
   // Automatically wipe previous orders and inventory on initial load for fresh testing
   useEffect(() => {
@@ -150,6 +159,10 @@ function AppContent() {
 
             {activeTab === 'reports' && canViewReports && (
               <ReportsView />
+            )}
+
+            {activeTab === 'system_logs' && isAdmin && (
+              <SystemLogsView />
             )}
           </ErrorBoundary>
         </main>
