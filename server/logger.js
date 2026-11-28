@@ -1,6 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
-import mongoose from 'mongoose';
-import { ApplicationLog } from '../models/ApplicationLog.js';
 
 export const LOG_LEVELS = {
   DEBUG: 10,
@@ -13,13 +13,17 @@ export const LOG_LEVELS = {
 const MAX_MESSAGE_LEN = 1200;
 const MAX_STACK_LEN = 4000;
 const MAX_METADATA_JSON_LEN = 4000;
-const MAX_QUEUE_SIZE = 500;
-const BATCH_SIZE = 25;
-const FLUSH_INTERVAL_MS = 1500;
+const MAX_QUEUE_SIZE = 1000;
+const FLUSH_INTERVAL_MS = 200;
 const DEDUP_WINDOW_MS = 2000;
 
+// Log rotation configuration
+const DEFAULT_LOG_DIR = path.resolve(process.cwd(), 'logs');
+const MAX_LOG_SIZE_BYTES = parseInt(process.env.LOG_MAX_SIZE_BYTES || '', 10) || 10 * 1024 * 1024; // 10MB
+const MAX_LOG_FILES = parseInt(process.env.LOG_MAX_FILES || '', 10) || 5;
+
 const SENSITIVE_KEY_PATTERN =
-  /(password|passwd|pwd|secret|token|authorization|cookie|set-cookie|api[-_]?key|private[-_]?key|encryption[-_]?key|mongo(db)?[-_]?uri|connection[-_]?string|credential|session[-_]?id|auth[-_]?code|rejectionReason)/i;
+  /(password|passwd|pwd|secret|token|authorization|cookie|set-cookie|api[-_]?key|private[-_]?key|encryption[-_]?key|mongo(db)?[-_]?uri|connection[-_]?string|credential|session[-_]?id|auth[-_]?code)/i;
 
 const SENSITIVE_VALUE_PATTERNS = [
   /mongodb(\+srv)?:\/\/[^\s'"]+/gi,
@@ -39,20 +43,33 @@ export function getEnvironmentName() {
   return isProductionEnv() ? 'production' : 'development';
 }
 
+export function getLogDirectory() {
+  const dir = process.env.LOG_DIR ? path.resolve(process.env.LOG_DIR) : DEFAULT_LOG_DIR;
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } catch (err) {
+    // If directory creation fails (e.g. read-only filesystem), fallback gracefully
+  }
+  return dir;
+}
+
+export function getLogFilePath(environment = null) {
+  if (process.env.LOG_FILE_PATH) {
+    return path.resolve(process.env.LOG_FILE_PATH);
+  }
+  const env = environment || getEnvironmentName();
+  const dir = getLogDirectory();
+  return path.join(dir, `${env}.log`);
+}
+
 function getMinLogLevelValue() {
   const configured = String(process.env.LOG_LEVEL || '').trim().toUpperCase();
   if (configured && LOG_LEVELS[configured] !== undefined) {
     return LOG_LEVELS[configured];
   }
   return isProductionEnv() ? LOG_LEVELS.INFO : LOG_LEVELS.DEBUG;
-}
-
-function shouldPersistToMongo() {
-  const flag = String(process.env.PERSIST_LOGS || '').trim().toLowerCase();
-  if (flag === 'false' || flag === '0') return false;
-  if (flag === 'true' || flag === '1') return true;
-  // Production persists by default; development persists only if PERSIST_LOGS=true
-  return isProductionEnv();
 }
 
 export function redactString(input, maxLen = MAX_MESSAGE_LEN) {
@@ -140,55 +157,116 @@ export function generateLogId() {
   return `log_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
-// In-memory batch queue & deduplication cache
-const writeQueue = [];
-const recentDedupMap = new Map();
-let flushTimer = null;
-let isFlushing = false;
+// Log rotation logic
+let isRotating = false;
+const currentFileSizes = new Map();
 
-function scheduleFlush() {
-  if (flushTimer) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    void flushLogs();
+export function rotateLogFileIfNeeded(filePath) {
+  if (isRotating) return;
+  try {
+    let size = currentFileSizes.get(filePath);
+    if (size === undefined) {
+      if (fs.existsSync(filePath)) {
+        size = fs.statSync(filePath).size;
+      } else {
+        size = 0;
+      }
+      currentFileSizes.set(filePath, size);
+    }
+
+    if (size >= MAX_LOG_SIZE_BYTES) {
+      isRotating = true;
+      try {
+        for (let i = MAX_LOG_FILES - 1; i >= 1; i--) {
+          const src = `${filePath}.${i}`;
+          const dest = `${filePath}.${i + 1}`;
+          if (fs.existsSync(src)) {
+            if (i + 1 > MAX_LOG_FILES) {
+              fs.unlinkSync(src);
+            } else {
+              fs.renameSync(src, dest);
+            }
+          }
+        }
+        if (fs.existsSync(filePath)) {
+          fs.renameSync(filePath, `${filePath}.1`);
+        }
+        currentFileSizes.set(filePath, 0);
+      } finally {
+        isRotating = false;
+      }
+    }
+  } catch (err) {
+    isRotating = false;
+  }
+}
+
+// In-memory queue for non-blocking file writes
+const fileWriteQueue = [];
+const recentDedupMap = new Map();
+let fileWriteTimer = null;
+let isWritingToFile = false;
+
+function scheduleFileFlush() {
+  if (fileWriteTimer) return;
+  fileWriteTimer = setTimeout(() => {
+    fileWriteTimer = null;
+    void processFileQueue();
   }, FLUSH_INTERVAL_MS);
-  if (typeof flushTimer.unref === 'function') {
-    flushTimer.unref();
+  if (typeof fileWriteTimer.unref === 'function') {
+    fileWriteTimer.unref();
+  }
+}
+
+async function processFileQueue() {
+  if (isWritingToFile || fileWriteQueue.length === 0) return;
+  isWritingToFile = true;
+
+  const entries = fileWriteQueue.splice(0, 100);
+  if (entries.length === 0) {
+    isWritingToFile = false;
+    return;
+  }
+
+  const grouped = new Map();
+  for (const entry of entries) {
+    const filePath = getLogFilePath(entry.environment);
+    if (!grouped.has(filePath)) grouped.set(filePath, []);
+    grouped.get(filePath).push(JSON.stringify(entry) + '\n');
+  }
+
+  for (const [filePath, lines] of grouped.entries()) {
+    try {
+      rotateLogFileIfNeeded(filePath);
+      const content = lines.join('');
+      await fs.promises.appendFile(filePath, content, { encoding: 'utf8', mode: 0o644 });
+      const currentSize = currentFileSizes.get(filePath) || 0;
+      currentFileSizes.set(filePath, currentSize + Buffer.byteLength(content, 'utf8'));
+    } catch (err) {
+      // Fallback: output to stderr so log is not lost, never crash
+      try {
+        process.stderr.write(`[LOG_FILE_WRITE_FAIL] ${lines.join('')}`);
+      } catch {}
+    }
+  }
+
+  isWritingToFile = false;
+  if (fileWriteQueue.length > 0) {
+    scheduleFileFlush();
   }
 }
 
 export async function flushLogs() {
-  if (isFlushing || writeQueue.length === 0) return;
-  if (mongoose.connection.readyState !== 1) return;
-
-  isFlushing = true;
-  const batch = writeQueue.splice(0, BATCH_SIZE);
-  try {
-    await ApplicationLog.insertMany(batch, { ordered: false });
-  } catch (err) {
-    // Never crash the app if logging to MongoDB fails
-    const msg = redactString(err?.message || 'Unknown MongoDB log write failure', 300);
-    process.stderr.write(
-      `${JSON.stringify({
-        timestamp: new Date().toISOString(),
-        level: 'WARN',
-        component: 'backend',
-        module: 'logger',
-        operation: 'flushLogs',
-        message: `Failed to persist log batch to MongoDB: ${msg}`,
-      })}\n`
-    );
-  } finally {
-    isFlushing = false;
-    if (writeQueue.length > 0) {
-      scheduleFlush();
-    }
+  if (fileWriteTimer) {
+    clearTimeout(fileWriteTimer);
+    fileWriteTimer = null;
+  }
+  while (fileWriteQueue.length > 0) {
+    await processFileQueue();
   }
 }
 
-function enqueueForPersistence(entry) {
-  if (!shouldPersistToMongo()) return;
-
+function enqueueFileWrite(entry) {
   // Deduplicate rapid identical logs in a short window
   const dedupKey = `${entry.component}:${entry.level}:${entry.module}:${entry.operation}:${entry.message}:${entry.requestId || ''}`;
   const now = Date.now();
@@ -204,20 +282,20 @@ function enqueueForPersistence(entry) {
     }
   }
 
-  if (writeQueue.length >= MAX_QUEUE_SIZE) {
+  if (fileWriteQueue.length >= MAX_QUEUE_SIZE) {
     // Drop oldest DEBUG/INFO first to preserve ERROR/FATAL logs
-    const dropIdx = writeQueue.findIndex(
+    const dropIdx = fileWriteQueue.findIndex(
       (item) => item.level === 'DEBUG' || item.level === 'INFO'
     );
-    writeQueue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+    fileWriteQueue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
   }
 
-  writeQueue.push(entry);
+  fileWriteQueue.push(entry);
 
-  if (writeQueue.length >= BATCH_SIZE) {
-    void flushLogs();
+  if (fileWriteQueue.length >= 25) {
+    void processFileQueue();
   } else {
-    scheduleFlush();
+    scheduleFileFlush();
   }
 }
 
@@ -226,10 +304,7 @@ function writeToConsole(entry) {
   const isError = entry.level === 'ERROR' || entry.level === 'FATAL';
 
   if (isProd) {
-    const line = `${JSON.stringify({
-      ...entry,
-      timestamp: entry.timestamp instanceof Date ? entry.timestamp.toISOString() : entry.timestamp,
-    })}\n`;
+    const line = `${JSON.stringify(entry)}\n`;
     if (isError) {
       process.stderr.write(line);
     } else {
@@ -239,10 +314,7 @@ function writeToConsole(entry) {
   }
 
   // Readable development console output
-  const ts =
-    entry.timestamp instanceof Date
-      ? entry.timestamp.toISOString()
-      : String(entry.timestamp);
+  const ts = entry.timestamp;
   const reqTag = entry.requestId ? ` [${entry.requestId}]` : '';
   const statusTag = entry.statusCode ? ` (${entry.statusCode})` : '';
   const durTag = typeof entry.durationMs === 'number' ? ` ${entry.durationMs}ms` : '';
@@ -261,6 +333,7 @@ function writeToConsole(entry) {
 export function createLogEntry({
   level = 'INFO',
   component = 'backend',
+  service = 'kns-portal-api',
   module = 'server',
   operation = 'general',
   message = '',
@@ -288,25 +361,32 @@ export function createLogEntry({
     ? redactString(error.stackTrace, MAX_STACK_LEN)
     : null;
 
+  const nowIso = timestamp instanceof Date
+    ? timestamp.toISOString()
+    : typeof timestamp === 'string'
+    ? timestamp
+    : new Date().toISOString();
+
   return {
-    logId: generateLogId(),
-    timestamp: timestamp ? new Date(timestamp) : new Date(),
+    timestamp: nowIso,
     environment:
       environment === 'production' || environment === 'development'
         ? environment
         : getEnvironmentName(),
-    component: component === 'frontend' ? 'frontend' : 'backend',
     level: normalizedLevel,
+    service: redactString(service || 'kns-portal-api', 60),
+    component: component === 'frontend' ? 'frontend' : 'backend',
     module: redactString(module || 'server', 80),
     operation: redactString(operation || 'general', 100),
-    message: redactString(message || (errObj ? errObj.message : ''), MAX_MESSAGE_LEN),
+    eventName: `${redactString(module || 'server', 80)}:${redactString(operation || 'general', 100)}`,
     requestId: requestId ? redactString(requestId, 80) : null,
-    httpMethod: httpMethod ? String(httpMethod).toUpperCase().slice(0, 12) : null,
-    endpoint: endpoint ? redactString(endpoint, 240) : null,
-    statusCode: typeof statusCode === 'number' ? statusCode : null,
-    durationMs: typeof durationMs === 'number' ? Math.round(durationMs) : null,
+    message: redactString(message || (errObj ? errObj.message : ''), MAX_MESSAGE_LEN),
     errorName: errorName ? redactString(errorName, 100) : null,
     stackTrace,
+    statusCode: typeof statusCode === 'number' ? statusCode : null,
+    durationMs: typeof durationMs === 'number' ? Math.round(durationMs) : null,
+    httpMethod: httpMethod ? String(httpMethod).toUpperCase().slice(0, 12) : null,
+    endpoint: endpoint ? redactString(endpoint, 240) : null,
     metadata: sanitizeMetadata(metadata),
     userRole: userRole ? redactString(userRole, 40) : null,
     userId: userId ? redactString(userId, 80) : null,
@@ -321,7 +401,7 @@ export function logEvent(params) {
       return entry;
     }
     writeToConsole(entry);
-    enqueueForPersistence(entry);
+    enqueueFileWrite(entry);
     return entry;
   } catch {
     return null;
@@ -334,7 +414,7 @@ export function persistIngestedFrontendLog(entry) {
       ...entry,
       component: 'frontend',
     });
-    enqueueForPersistence(normalized);
+    enqueueFileWrite(normalized);
     return normalized;
   } catch {
     return null;
@@ -353,7 +433,7 @@ export const logger = {
   fatal: (module, operation, message, opts = {}) =>
     logEvent({ ...opts, level: 'FATAL', module, operation, message }),
   flush: flushLogs,
-  getQueueSize: () => writeQueue.length,
+  getQueueSize: () => fileWriteQueue.length,
 };
 
 export default logger;

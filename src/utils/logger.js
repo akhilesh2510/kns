@@ -1,3 +1,5 @@
+import { isProduction } from './environment.js';
+
 const AUTH_TOKEN_KEY = 'inventory_app_auth_token_v1';
 const API_BASE_KEY = 'inventory_app_api_base_url';
 
@@ -16,14 +18,6 @@ const SENSITIVE_VALUE_RES = [
   /mongodb(\+srv)?:\/\/[^\s'"]+/gi,
   /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
 ];
-
-function isProduction() {
-  return (
-    typeof import.meta !== 'undefined' &&
-    import.meta.env &&
-    (import.meta.env.PROD || import.meta.env.MODE === 'production')
-  );
-}
 
 export function getFrontendEnvironment() {
   return isProduction() ? 'production' : 'development';
@@ -129,8 +123,8 @@ function scheduleFlush() {
 }
 
 function shouldPersistClientEvent(level) {
-  // Always persist WARN, ERROR, FATAL, and key INFO business events when authenticated
-  return LEVELS[level] >= LEVELS.INFO;
+  // Only transmit WARN, ERROR, and FATAL events to backend to keep logging lightweight
+  return LEVELS[level] >= LEVELS.WARN;
 }
 
 export function logFrontendEvent({

@@ -35,8 +35,12 @@ This guide provides the complete, production-verified workflow for deploying the
    - `AUTH_SESSION_SECRET`: A random 32+ character string (e.g. `knspl-auth-secret-session-key-2026-prod`)
    - `ALLOWED_ORIGIN`: Your Netlify site URL (e.g. `https://your-site.netlify.app` or `*`)
    - `PORT`: `5000` (or leave default, Render sets this automatically)
-5. Click **Create Web Service**.
-6. Once deployed, test your backend URL in the browser:
+   - `LOG_DIR`: *(Optional)* `/var/data/logs` (if Render Persistent Disk is attached)
+5. **Persistent File-Based Logging (Render Disk Configuration)**:
+   - *Default (Ephemeral)*: On Render without a persistent disk, log files (`logs/production.log`) are written to local disk during runtime but are lost on service redeployment or restart.
+   - *To Persist Across Redeployments*: In Render Dashboard $\rightarrow$ Web Service $\rightarrow$ **Disks** $\rightarrow$ **Add Disk** $\rightarrow$ Mount Path: `/var/data`. Then set `LOG_DIR=/var/data/logs`. The backend will automatically write structured logs to the mounted persistent disk with automatic 10MB rotation and 5-file retention.
+6. Click **Create Web Service**.
+7. Once deployed, test your backend URL in the browser:
    `https://kashinath-steels-api.onrender.com/api/health`
    Should return: `{"status":"OK","service":"Kashi Nath Steels API",...}`
 

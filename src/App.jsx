@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import { AuthProvider } from './context/AuthContext';
 import { InventoryProvider } from './context/InventoryContext';
 import { OrderProvider } from './context/OrderContext';
@@ -13,7 +14,6 @@ import { PlanningView } from './components/Planning/PlanningView';
 import { ReportsView } from './components/Reports/ReportsView';
 import { ApprovalQueueView } from './components/Approvals/ApprovalQueueView';
 import { RejectedOrdersView } from './components/Approvals/RejectedOrdersView';
-import { SystemLogsView } from './components/Logs/SystemLogsView';
 import { ErrorBoundary } from './components/UI/ErrorBoundary';
 import { initGlobalErrorHandlers } from './utils/logger';
 import { useAuth } from './context/AuthContext';
@@ -24,30 +24,51 @@ import { DbToast } from './components/DB/DbToast';
 import { DbStatusModal } from './components/DB/DbStatusModal';
 import { LoginView } from './components/Auth/LoginView';
 import { AccessRestrictedAlert } from './components/UI/AccessRestrictedAlert';
+import { PageNotFoundView } from './components/UI/PageNotFoundView';
+import { parseTabFromUrl } from './utils/navigation';
 
 function AppContent() {
   const { isDbModalOpen, setIsDbModalOpen } = useDb();
   const { isAuthenticated, isAdmin, canDownloadPdf, canViewReports, canAccessRejectedOrders } = useAuth();
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState(() => parseTabFromUrl());
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('inventory_app_theme') || 'dark';
   });
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // If activeTab is 'reports' or 'system_logs' without permission, redirect to dashboard
   useEffect(() => {
     initGlobalErrorHandlers();
+  }, []);
+
+  // Synchronize activeTab with URL hash/history
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const targetHash = `#${activeTab}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash);
+      }
+    }
+  }, [activeTab]);
+
+  // Listen for direct URL, back/forward, and hash navigation
+  useEffect(() => {
+    const handleUrlChange = () => {
+      setActiveTab(parseTabFromUrl());
+    };
+    window.addEventListener('popstate', handleUrlChange);
+    window.addEventListener('hashchange', handleUrlChange);
+    return () => {
+      window.removeEventListener('popstate', handleUrlChange);
+      window.removeEventListener('hashchange', handleUrlChange);
+    };
   }, []);
 
   useEffect(() => {
     if (activeTab === 'reports' && !canViewReports) {
       setActiveTab('dashboard');
     }
-    if (activeTab === 'system_logs' && !isAdmin) {
-      setActiveTab('dashboard');
-    }
-  }, [activeTab, canViewReports, isAdmin]);
+  }, [activeTab, canViewReports]);
 
   // Automatically wipe previous orders and inventory on initial load for fresh testing
   useEffect(() => {
@@ -161,8 +182,8 @@ function AppContent() {
               <ReportsView />
             )}
 
-            {activeTab === 'system_logs' && isAdmin && (
-              <SystemLogsView />
+            {!['dashboard', 'inventory', 'orders', 'purchase_orders', 'planning', 'approvals', 'rejected_orders', 'reports'].includes(activeTab) && (
+              <PageNotFoundView onGoHome={() => setActiveTab('dashboard')} />
             )}
           </ErrorBoundary>
         </main>
