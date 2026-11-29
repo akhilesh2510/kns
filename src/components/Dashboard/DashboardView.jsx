@@ -31,7 +31,9 @@ export const DashboardView = ({ onNavigate, onOpenPdfModal }) => {
   const { currentUser, isAdmin, isPurchase, isSales, canReceiveStock, canViewFinancials, canDownloadPdf, canAccessRejectedOrders } = useAuth();
   const { approvalQueue = [], rejectedOrders = [] } = useDb();
 
-  const totalPendingApprovals = (approvalQueue || []).filter(r => r.status === 'pending' || !r.status).length;
+  const totalPendingApprovals = (approvalQueue || []).filter(
+    (r) => r.status === 'pending' || r.status === 'PENDING_ADMIN_APPROVAL' || !r.status
+  ).length;
   const totalRejectedOrders = (rejectedOrders || []).filter(r => r.status === 'rejected' || !r.status).length;
 
   const [isReceiveModalOpen, setIsReceiveModalOpen] = useState(false);
@@ -140,10 +142,10 @@ export const DashboardView = ({ onNavigate, onOpenPdfModal }) => {
             </div>
             <div>
               <div style={{ fontSize: '0.95rem', fontWeight: '800', color: 'var(--status-danger-text)' }}>
-                🔄 Correction Required: {totalRejectedOrders} Rejected Order(s) in Rejected Orders Queue
+                🔄 Correction Required: {totalRejectedOrders} Rejected Request(s) in Rejected Requests Queue
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                Review Admin rejection remarks, edit the existing order details, and resubmit for approval.
+                Review Admin rejection remarks, correct the transaction details, and resubmit for approval.
               </div>
             </div>
           </div>
@@ -159,7 +161,7 @@ export const DashboardView = ({ onNavigate, onOpenPdfModal }) => {
               gap: '0.4rem'
             }}
           >
-            <span>Open Rejected Orders</span>
+            <span>Open Rejected Requests</span>
             <ArrowRight size={15} />
           </button>
         </div>

@@ -8,13 +8,14 @@ import { Sparkles, QrCode, Trash2 } from 'lucide-react';
 import { STEEL_GRADES } from './ReceiveStockModal';
 import { AccessRestrictedBanner } from '../UI/AccessRestrictedAlert';
 
-export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null, categories = [] }) => {
-  const { isAdmin, hasPermission, showAccessRestricted } = useAuth();
-  const { showToast } = useDb();
+export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null, categories = [], rejectedOrder = null }) => {
+  const { isAdmin, isPurchase, isManager, hasPermission, showAccessRestricted } = useAuth();
+  const { showToast, resubmitRejectedOrder } = useDb();
   const { confirm } = useDialog();
   const canViewCost = hasPermission('VIEW_COST_PRICE');
-  // Inventory cannot be edited by anybody
-  const isEditRestricted = true;
+  const canEdit = isAdmin || isPurchase || isManager;
+  const isEditRestricted = !canEdit;
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [formData, setFormData] = useState({
     sku: '',
@@ -91,8 +92,8 @@ export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null
     }));
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
+  const handleSubmit = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
     if (!formData.name.trim()) {
       showToast({
         type: 'error',
@@ -120,27 +121,64 @@ export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null
     payload.width = payload.width || 1250;
     payload.materialType = payload.materialType || (payload.name && payload.name.includes('CR') ? 'Cold Rolled (CR)' : 'Hot Rolled (HR)');
 
-    onSave(payload);
+    if (rejectedOrder) {
+      setIsSubmitting(true);
+      try {
+        const updatedOrderData = {
+          ...(rejectedOrder.orderData || {}),
+          proposedData: payload,
+          originalData: rejectedOrder.orderData?.originalData || product || {},
+        };
+        const res = await resubmitRejectedOrder(rejectedOrder.rejectedId, updatedOrderData);
+        if (res && res.success) {
+          showToast({
+            type: 'success',
+            title: 'Edit Resubmitted for Approval',
+            message: `Inventory edit for ${payload.name} resubmitted for Admin approval.`,
+          });
+          onClose();
+        }
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    if (onSave) {
+      onSave(payload);
+    }
     onClose();
   };
+
+  const modalTitle = rejectedOrder
+    ? `Resubmit Inventory Edit — ${rejectedOrder.referenceId}`
+    : product
+    ? isAdmin
+      ? 'Edit Steel Coil / Sheet Item'
+      : 'Request Inventory Edit (Admin Approval Required)'
+    : 'Add New Coil / Sheet Material';
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={product ? 'Edit Steel Coil / Sheet Item' : 'Add New Coil / Sheet Material'}
+      title={modalTitle}
       maxWidth="720px"
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
           <div>
-            {product && onDelete && isAdmin && (
+            {product && onDelete && canEdit && !rejectedOrder && (
               <button 
                 type="button" 
                 onClick={async () => {
+                  const confirmMsg = isAdmin
+                    ? `Are you sure you want to permanently delete ${product.name}? This will remove it from MongoDB.`
+                    : `Submit deletion request for ${product.name}? This will require Administrator approval before being removed from stock.`;
+
                   const ok = await confirm({
-                    title: 'Delete Item',
-                    message: `Are you sure you want to delete ${product.name}?`,
-                    confirmText: 'Delete Item',
+                    title: isAdmin ? 'Delete Item' : 'Request Item Deletion',
+                    message: confirmMsg,
+                    confirmText: isAdmin ? 'Delete Item' : 'Submit Deletion Request',
                     variant: 'danger'
                   });
                   if (ok) {
@@ -151,31 +189,74 @@ export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null
                 className="btn btn-danger"
                 style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
               >
-                <Trash2 size={15} /> Delete Item
+                <Trash2 size={15} /> {isAdmin ? 'Delete Item' : 'Request Deletion'}
               </button>
             )}
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button type="button" onClick={onClose} className="btn btn-secondary">
+            <button type="button" onClick={onClose} className="btn btn-secondary" disabled={isSubmitting}>
               Cancel
             </button>
             <button 
               type="button" 
               onClick={handleSubmit} 
-              disabled={isEditRestricted}
+              disabled={isEditRestricted || isSubmitting}
               className="btn btn-primary"
-              style={isEditRestricted ? { opacity: 0.5, cursor: 'not-allowed' } : {}}
+              style={isEditRestricted ? { opacity: 0.5, cursor: 'not-allowed' } : { fontWeight: '800' }}
               title={isEditRestricted ? "Access Restricted: Sales cannot edit" : ""}
             >
-              {product ? 'Update Material' : 'Create & Generate QR'}
+              {isSubmitting
+                ? 'Submitting...'
+                : rejectedOrder
+                ? 'Resubmit Edit for Approval'
+                : product
+                ? isAdmin
+                  ? 'Update Material'
+                  : 'Submit Edit for Admin Approval'
+                : 'Create & Generate QR'}
             </button>
           </div>
         </div>
       }
     >
+      {rejectedOrder && (
+        <div
+          style={{
+            padding: '0.85rem 1rem',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: 'var(--status-danger-bg)',
+            border: '1px solid var(--status-danger-border)',
+            color: 'var(--status-danger-text)',
+            marginBottom: '1rem',
+            fontSize: '0.84rem',
+          }}
+        >
+          <div style={{ fontWeight: 800, marginBottom: '0.2rem' }}>
+            Admin Rejection Remarks (Revision #{rejectedOrder.revisionNumber || 1}):
+          </div>
+          <div>"{rejectedOrder.rejectionRemarks || 'Please review and correct the proposed details.'}"</div>
+        </div>
+      )}
+
+      {!isAdmin && canEdit && !rejectedOrder && product && (
+        <div
+          style={{
+            padding: '0.75rem 1rem',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: 'rgba(59, 130, 246, 0.12)',
+            border: '1px solid rgba(59, 130, 246, 0.3)',
+            color: 'var(--accent-text)',
+            marginBottom: '1rem',
+            fontSize: '0.82rem',
+          }}
+        >
+          ℹ️ <strong>Approval Gated:</strong> Edits submitted by the Purchase role will enter the Admin Approval Queue. The official inventory record remains unchanged until approved.
+        </div>
+      )}
+
       {isEditRestricted && (
         <div style={{ marginBottom: '1.25rem' }}>
-          <AccessRestrictedBanner customText="Access Restricted: Inventory cannot be edited by anybody. Inventory records are protected against modifications." />
+          <AccessRestrictedBanner customText="Access Restricted: Only Purchase and Admin roles can edit or request modifications to inventory items." />
         </div>
       )}
       <form className="inv-grid-2col">

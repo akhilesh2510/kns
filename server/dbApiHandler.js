@@ -43,6 +43,9 @@ export const MODEL_MAP = {
   RejectedOrder,
 };
 
+export const PENDING_STATUSES = ['pending', 'PENDING_ADMIN_APPROVAL'];
+export const PENDING_STATUS_QUERY = { $in: PENDING_STATUSES };
+
 export function buildEntityQuery(entity, identifier, data = {}) {
   const conditions = [];
 
@@ -339,6 +342,8 @@ function getModuleFromRequestType(requestType) {
     case 'PURCHASE_ORDER':
       return 'Purchase Orders';
     case 'INVENTORY_INWARD':
+    case 'INVENTORY_EDIT':
+    case 'INVENTORY_DELETE':
       return 'Inventory';
     case 'PRODUCTION_PLAN':
       return 'Production Planning';
@@ -351,7 +356,7 @@ async function syncPendingDocsToApprovalQueue() {
   try {
     // 1. Ensure all existing pending ApprovalQueue items have a module field
     const missingModuleItems = await ApprovalQueue.find({
-      status: 'pending',
+      status: PENDING_STATUS_QUERY,
       $or: [{ module: { $exists: false } }, { module: '' }],
     }).lean();
     for (const item of missingModuleItems) {
@@ -372,7 +377,7 @@ async function syncPendingDocsToApprovalQueue() {
       const exists = await ApprovalQueue.findOne({
         referenceId: refId,
         requestType: 'ORDER',
-        status: 'pending',
+        status: PENDING_STATUS_QUERY,
       }).lean();
 
       if (!exists) {
@@ -387,7 +392,7 @@ async function syncPendingDocsToApprovalQueue() {
           requestData: ord,
           requestedBy: ord.submittedBy || ord.createdBy || { name: 'Sales / Purchase', role: 'Sales' },
           requestedAt: ord.createdAt ? new Date(ord.createdAt) : new Date(),
-          status: 'pending',
+          status: 'PENDING_ADMIN_APPROVAL',
           notes: ord.remarks || ord.notes || '',
         }).catch(() => {});
       }
@@ -404,7 +409,7 @@ async function syncPendingDocsToApprovalQueue() {
       const exists = await ApprovalQueue.findOne({
         referenceId: refId,
         requestType: 'PURCHASE_ORDER',
-        status: 'pending',
+        status: PENDING_STATUS_QUERY,
       }).lean();
 
       if (!exists) {
@@ -419,7 +424,7 @@ async function syncPendingDocsToApprovalQueue() {
           requestData: po,
           requestedBy: po.createdBy || po.submittedBy || { name: 'Purchase', role: 'Purchase' },
           requestedAt: po.createdAt ? new Date(po.createdAt) : new Date(),
-          status: 'pending',
+          status: 'PENDING_ADMIN_APPROVAL',
         }).catch(() => {});
       }
     }
@@ -593,9 +598,9 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         InwardLog.find({}).sort({ createdAt: -1 }).lean(),
         ProductionLog.find({}).sort({ createdAt: -1 }).lean(),
         SheetsLedger.find({}).sort({ createdAt: -1 }).lean(),
-        ApprovalQueue.find({ status: 'pending' }).sort({ requestedAt: -1 }).lean(),
+        ApprovalQueue.find({ status: PENDING_STATUS_QUERY }).sort({ requestedAt: -1 }).lean(),
         canSeeRejected
-          ? RejectedOrder.find({ status: 'rejected' }).sort({ rejectedAt: -1 }).lean()
+          ? RejectedOrder.find({ status: { $in: ['rejected', 'resubmitted'] } }).sort({ rejectedAt: -1 }).lean()
           : Promise.resolve([]),
       ]);
 
@@ -613,7 +618,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           productionLogs: productionLogs.length,
           sheetsLedgers: sheetsLedgers.length,
           approvalQueue: approvalQueue.length,
-          rejectedOrders: rejectedOrders.length,
+          rejectedOrders: rejectedOrders.filter(r => r.status === 'rejected' || !r.status).length,
         },
         products,
         orders,
@@ -776,6 +781,16 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         isInDb: false,
         error: 'FORBIDDEN',
         message: 'Only Administrators can modify user records.',
+      });
+    }
+
+    // Enforce Admin approval gate on Product modifications
+    if (entity === 'Product' && sessionUser.role !== 'Admin') {
+      return jsonResult(403, {
+        success: false,
+        isInDb: false,
+        error: 'APPROVAL_REQUIRED',
+        message: 'Purchase users cannot directly modify inventory items. Please submit an edit request for Admin approval.',
       });
     }
     const targetUri = uri || getActiveUri();
@@ -1033,7 +1048,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     }
     try {
       await connectDB(targetUri);
-      const count = await ApprovalQueue.countDocuments({ status: 'pending' });
+      const count = await ApprovalQueue.countDocuments({ status: PENDING_STATUS_QUERY });
       return jsonResult(200, { success: true, count });
     } catch (err) {
       return jsonResult(500, {
@@ -1068,7 +1083,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     try {
       await connectDB(targetUri);
       await syncPendingDocsToApprovalQueue();
-      const query = { status: 'pending' };
+      const query = { status: PENDING_STATUS_QUERY };
       const requests = await ApprovalQueue.find(query).sort({ requestedAt: -1 }).lean();
       return jsonResult(200, {
         success: true,
@@ -1120,14 +1135,14 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       let source = 'approvalQueue';
 
       if (requestId) {
-        queueItem = await ApprovalQueue.findOne({ requestId, status: 'pending' }).lean();
+        queueItem = await ApprovalQueue.findOne({ requestId, status: PENDING_STATUS_QUERY }).lean();
       }
       if (!queueItem && rejectedId) {
         queueItem = await RejectedOrder.findOne({ rejectedId, status: 'rejected' }).lean();
         if (queueItem) source = 'rejectedOrders';
       }
       if (!queueItem && referenceId) {
-        queueItem = await ApprovalQueue.findOne({ referenceId, status: 'pending' }).lean();
+        queueItem = await ApprovalQueue.findOne({ referenceId, status: PENDING_STATUS_QUERY }).lean();
         if (!queueItem) {
           queueItem = await RejectedOrder.findOne({ referenceId, status: 'rejected' }).lean();
           if (queueItem) source = 'rejectedOrders';
@@ -1153,6 +1168,8 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         liveOrder = await PurchaseOrder.findOne({ $or: [{ poNumber: refId }, { id: refId }] }).lean();
       } else if (reqType === 'INVENTORY_INWARD' && refId) {
         liveOrder = await Product.findOne({ $or: [{ coilNo: refId }, { sku: refId }] }).lean();
+      } else if ((reqType === 'INVENTORY_EDIT' || reqType === 'INVENTORY_DELETE') && refId) {
+        liveOrder = await Product.findOne({ $or: [{ coilNo: refId }, { sku: refId }] }).lean();
       } else if (reqType === 'PRODUCTION_PLAN' && refId) {
         liveOrder = await ProductionLog.findOne({ id: refId }).lean();
       }
@@ -1161,7 +1178,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       const canApproveOrReject =
         sessionUser.role === 'Admin' &&
         source === 'approvalQueue' &&
-        queueItem.status === 'pending';
+        (queueItem.status === 'pending' || queueItem.status === 'PENDING_ADMIN_APPROVAL');
 
       return jsonResult(200, {
         success: true,
@@ -1226,6 +1243,10 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           ? 'APPR-PO'
           : requestType === 'INVENTORY_INWARD'
           ? 'APPR-INW'
+          : requestType === 'INVENTORY_EDIT'
+          ? 'APPR-INV-EDIT'
+          : requestType === 'INVENTORY_DELETE'
+          ? 'APPR-INV-DEL'
           : 'APPR';
 
       const reqId =
@@ -1238,7 +1259,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         existing = await ApprovalQueue.findOne({
           referenceId,
           requestType,
-          status: 'pending',
+          status: PENDING_STATUS_QUERY,
         });
       }
 
@@ -1250,6 +1271,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         existing.title = title || existing.title;
         existing.description = description || existing.description;
         existing.module = resolvedModule;
+        existing.status = 'PENDING_ADMIN_APPROVAL';
         existing.updatedAt = new Date();
         await existing.save();
 
@@ -1277,7 +1299,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           role: sessionUser.role,
         },
         requestedAt: new Date(),
-        status: 'pending',
+        status: body.status || 'PENDING_ADMIN_APPROVAL',
         notes,
       });
 
@@ -1368,7 +1390,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
       // Atomic check and lock to prevent concurrent double-approvals
       const approvalReq = await ApprovalQueue.findOneAndUpdate(
-        { requestId, status: 'pending', isProcessing: { $ne: true } },
+        { requestId, status: PENDING_STATUS_QUERY, isProcessing: { $ne: true } },
         { $set: { isProcessing: true } },
         { returnDocument: 'after' }
       );
@@ -1611,7 +1633,95 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           };
         }
 
-        // 5. Remove the request from approvalQueue ONLY after business operation succeeds
+        // 5. INVENTORY EDIT Approval
+        else if (reqType === 'INVENTORY_EDIT') {
+          const editPayload = reqData.proposedData || reqData;
+          const targetId = reqData.productId || refId;
+          const query = {
+            $or: [
+              ...(mongoose.Types.ObjectId.isValid(String(targetId)) ? [{ _id: targetId }] : []),
+              { sku: editPayload.sku || targetId },
+              { coilNo: editPayload.coilNo || targetId },
+            ],
+          };
+
+          const prod = await Product.findOne(query);
+          if (prod) {
+            const normalizedUpdate = normalizeDocData('Product', editPayload);
+            delete normalizedUpdate._id;
+            delete normalizedUpdate.id;
+
+            normalizedUpdate.lastModifiedBy = {
+              id: sessionUser.id,
+              name: sessionUser.name,
+              role: sessionUser.role,
+            };
+            normalizedUpdate.lastModifiedAt = new Date();
+            normalizedUpdate.lastApprovedRequestId = requestId;
+
+            const updatedHistory = Array.isArray(approvalReq.revisionHistory) ? [...approvalReq.revisionHistory] : [];
+            if (approvalReq.isResubmission || updatedHistory.length > 0) {
+              updatedHistory.push({
+                revisionNumber: approvalReq.revisionNumber || updatedHistory.length,
+                decision: 'Approved',
+                decisionBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
+                decisionAt: new Date(),
+                decisionRemarks: notes || 'Approved by Admin',
+              });
+            }
+
+            await Product.updateOne(query, {
+              $set: {
+                ...normalizedUpdate,
+                ...(updatedHistory.length > 0 ? { revisionHistory: updatedHistory, revisionNumber: approvalReq.revisionNumber || 0 } : {}),
+              },
+            });
+
+            businessResult = {
+              productId: prod._id,
+              sku: normalizedUpdate.sku || prod.sku,
+              name: normalizedUpdate.name || prod.name,
+              action: 'INVENTORY_EDIT',
+              status: 'Approved',
+            };
+          } else {
+            throw new Error(`Target inventory product [${targetId}] not found in database.`);
+          }
+        }
+
+        // 6. INVENTORY DELETE Approval
+        else if (reqType === 'INVENTORY_DELETE') {
+          const targetId = reqData.productId || refId;
+          const origData = reqData.originalData || reqData;
+          const query = {
+            $or: [
+              ...(mongoose.Types.ObjectId.isValid(String(targetId)) ? [{ _id: targetId }] : []),
+              { sku: origData.sku || targetId },
+              { coilNo: origData.coilNo || targetId },
+            ],
+          };
+
+          const prod = await Product.findOne(query);
+          if (prod) {
+            await Product.deleteOne(query);
+
+            businessResult = {
+              productId: prod._id,
+              sku: prod.sku,
+              name: prod.name,
+              action: 'INVENTORY_DELETE',
+              status: 'Deleted',
+            };
+          } else {
+            businessResult = {
+              productId: targetId,
+              action: 'INVENTORY_DELETE',
+              status: 'Already Removed',
+            };
+          }
+        }
+
+        // 7. Remove the request from approvalQueue ONLY after business operation succeeds
         await ApprovalQueue.deleteOne({ requestId });
 
         logger.info('approval_queue', 'approve_succeeded', `Approved ${approvalReq.requestType} ${approvalReq.referenceId || requestId}`, {
@@ -1690,7 +1800,8 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       });
     }
 
-    const { requestId, reason = 'Rejected by Admin' } = body;
+    const { requestId } = body;
+    const reason = body.reason || body.rejectionRemarks || body.remarks || 'Rejected by Admin';
     if (!requestId) {
       return jsonResult(400, {
         success: false,
@@ -1710,7 +1821,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
     try {
       await connectDB(targetUri);
-      const approvalReq = await ApprovalQueue.findOne({ requestId, status: 'pending' });
+      const approvalReq = await ApprovalQueue.findOne({ requestId, status: PENDING_STATUS_QUERY });
       if (!approvalReq) {
         return jsonResult(400, {
           success: false,
@@ -1784,12 +1895,17 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
             },
           }
         ).catch(() => {});
+      } else if ((reqType === 'INVENTORY_EDIT' || reqType === 'INVENTORY_DELETE') && refId) {
+        const prod = await Product.findOne({ $or: [{ coilNo: refId }, { sku: refId }, { id: refId }] }).lean();
+        if (prod) {
+          originalDocId = String(prod._id);
+        }
       }
 
       // Store in rejectedOrders collection (upsert by referenceId + requestType to prevent duplicates)
       const rejectedId = `REJ-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
       const rejectedDoc = await RejectedOrder.findOneAndUpdate(
-        { referenceId: refId || requestId, requestType: reqType, status: 'rejected' },
+        { referenceId: refId || requestId, requestType: reqType },
         {
           $set: {
             originalRequestId: requestId,
@@ -1818,7 +1934,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       // Remove from approvalQueue ONLY after saving to rejectedOrders
       await ApprovalQueue.deleteOne({ requestId });
 
-      logger.info('approval_queue', 'reject_succeeded', `Rejected ${reqType} ${refId || requestId} and moved to Rejected Orders`, {
+      logger.info('approval_queue', 'reject_succeeded', `Rejected ${reqType} ${refId || requestId} and moved to Rejected Requests`, {
         requestId: correlationId,
         httpMethod: method,
         endpoint: url,
@@ -1836,7 +1952,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
       return jsonResult(200, {
         success: true,
-        message: `Request ${requestId} rejected and moved to Rejected Orders Queue.`,
+        message: `Request ${requestId} rejected and moved to Rejected Requests Queue.`,
         rejectedOrder: rejectedDoc.toObject(),
       });
     } catch (err) {
@@ -1887,19 +2003,19 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
     try {
       await connectDB(targetUri);
-      const rejectedOrders = await RejectedOrder.find({ status: 'rejected' })
+      const rejectedOrders = await RejectedOrder.find({ status: { $in: ['rejected', 'resubmitted'] } })
         .sort({ rejectedAt: -1 })
         .lean();
       return jsonResult(200, {
         success: true,
-        count: rejectedOrders.length,
+        count: rejectedOrders.filter(r => r.status === 'rejected' || !r.status).length,
         rejectedOrders,
       });
     } catch (err) {
       return jsonResult(500, {
         success: false,
         error: err.message,
-        message: `Failed to fetch rejected orders: ${err.message}`,
+        message: `Failed to fetch rejected requests: ${err.message}`,
         rejectedOrders: [],
       });
     }
@@ -1926,11 +2042,10 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           ...(rejectedId ? [{ rejectedId }] : []),
           ...(referenceId ? [{ referenceId }] : []),
         ],
-        status: 'rejected',
       }).lean();
 
       if (!doc) {
-        return jsonResult(404, { success: false, error: 'NOT_FOUND', message: 'Rejected order not found.' });
+        return jsonResult(404, { success: false, error: 'NOT_FOUND', message: 'Rejected request not found.' });
       }
       return jsonResult(200, { success: true, rejectedOrder: doc });
     } catch (err) {
@@ -2149,7 +2264,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         const existingPending = await ApprovalQueue.findOne({
           referenceId: rejectedDoc.referenceId,
           requestType: rejectedDoc.requestType,
-          status: 'pending',
+          status: PENDING_STATUS_QUERY,
         });
 
         let approvalRequest;
@@ -2162,6 +2277,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           existingPending.revisionHistory = history;
           existingPending.requestedBy = revisedBy;
           existingPending.requestedAt = resubmittedAt;
+          existingPending.status = 'PENDING_ADMIN_APPROVAL';
           if (title) existingPending.title = title;
           if (description) existingPending.description = description;
           if (notes) existingPending.notes = notes;
@@ -2175,12 +2291,17 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
               ? 'APPR-PO'
               : rejectedDoc.requestType === 'INVENTORY_INWARD'
               ? 'APPR-INW'
+              : rejectedDoc.requestType === 'INVENTORY_EDIT'
+              ? 'APPR-INV-EDIT'
+              : rejectedDoc.requestType === 'INVENTORY_DELETE'
+              ? 'APPR-INV-DEL'
               : 'APPR';
 
           const newReqId = `${typePrefix}-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+          const preservedReqId = rejectedDoc.originalRequestId || newReqId;
 
           approvalRequest = await ApprovalQueue.create({
-            requestId: newReqId,
+            requestId: preservedReqId,
             requestType: rejectedDoc.requestType,
             module: rejectedDoc.module,
             referenceId: rejectedDoc.referenceId,
@@ -2195,7 +2316,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
             requestData: mergedData,
             requestedBy: revisedBy,
             requestedAt: resubmittedAt,
-            status: 'pending',
+            status: 'PENDING_ADMIN_APPROVAL',
             notes: notes || '',
             isResubmission: true,
             revisionNumber: rejectedDoc.revisionNumber || 1,
@@ -2205,8 +2326,21 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           });
         }
 
-        // 3. Remove from rejectedOrders ONLY after Order & ApprovalQueue succeed
-        await RejectedOrder.deleteOne({ rejectedId });
+        // 3. Mark as resubmitted in rejectedOrders collection while retaining full audit history
+        await RejectedOrder.updateOne(
+          { rejectedId },
+          {
+            $set: {
+              status: 'resubmitted',
+              revisedAt: resubmittedAt,
+              revisedBy,
+              orderData: mergedData,
+              revisionNumber: (rejectedDoc.revisionNumber || 1) + 1,
+              revisionHistory: history,
+              isProcessing: false,
+            },
+          }
+        );
 
         logger.info('rejected_orders', 'resubmit_succeeded', `Resubmitted ${rejectedDoc.referenceId} (Revision #${rejectedDoc.revisionNumber || 1})`, {
           requestId: correlationId,
@@ -2298,7 +2432,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
               role: sessionUser.role,
             },
             requestedAt: inw.submittedAt ? new Date(inw.submittedAt) : new Date(),
-            status: 'pending',
+            status: 'PENDING_ADMIN_APPROVAL',
           });
           migratedCount++;
         }

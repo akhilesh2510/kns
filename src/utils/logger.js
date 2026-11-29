@@ -87,7 +87,7 @@ let flushTimer = null;
 let initialized = false;
 
 async function flushQueue(useKeepAlive = false) {
-  if (queue.length === 0) return;
+  if (isProduction() || queue.length === 0) return;
   const token = getToken();
   if (!token) {
     // Drop buffered events if unauthenticated to avoid 401 loops
@@ -115,7 +115,7 @@ async function flushQueue(useKeepAlive = false) {
 }
 
 function scheduleFlush() {
-  if (flushTimer) return;
+  if (isProduction() || flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
     void flushQueue(false);
@@ -123,6 +123,7 @@ function scheduleFlush() {
 }
 
 function shouldPersistClientEvent(level) {
+  if (isProduction()) return false;
   // Only transmit WARN, ERROR, and FATAL events to backend to keep logging lightweight
   return LEVELS[level] >= LEVELS.WARN;
 }
@@ -140,6 +141,11 @@ export function logFrontendEvent({
   error = null,
   metadata = undefined,
 } = {}) {
+  // In production, application-level client logging is completely disabled (fast no-op)
+  if (isProduction()) {
+    return null;
+  }
+
   const normalizedLevel = LEVELS[String(level).toUpperCase()]
     ? String(level).toUpperCase()
     : 'INFO';
@@ -205,7 +211,7 @@ export function logFrontendEvent({
 }
 
 export function initGlobalErrorHandlers() {
-  if (initialized || typeof window === 'undefined') return;
+  if (isProduction() || initialized || typeof window === 'undefined') return;
   initialized = true;
 
   window.addEventListener('error', (event) => {

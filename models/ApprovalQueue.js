@@ -18,7 +18,7 @@ const ApprovalQueueSchema = new mongoose.Schema(
       required: true,
       trim: true,
       index: true,
-      enum: ['ORDER', 'PURCHASE_ORDER', 'INVENTORY_INWARD', 'PRODUCTION_PLAN', 'OTHER'],
+      enum: ['ORDER', 'PURCHASE_ORDER', 'INVENTORY_INWARD', 'INVENTORY_EDIT', 'INVENTORY_DELETE', 'PRODUCTION_PLAN', 'OTHER'],
       default: 'OTHER',
     },
     module: {
@@ -65,8 +65,8 @@ const ApprovalQueueSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected'],
-      default: 'pending',
+      enum: ['pending', 'PENDING_ADMIN_APPROVAL', 'approved', 'rejected'],
+      default: 'PENDING_ADMIN_APPROVAL',
       index: true,
     },
     reviewedBy: {

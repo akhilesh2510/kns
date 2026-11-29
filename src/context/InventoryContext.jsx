@@ -181,7 +181,7 @@ export const InventoryProvider = ({ children }) => {
   // ── PENDING INWARD APPROVAL REQUESTS (MongoDB-Backed via approvalQueue) ───────
   const pendingInwards = React.useMemo(() => {
     return (approvalQueue || [])
-      .filter((req) => req.requestType === 'INVENTORY_INWARD' && req.status === 'pending')
+      .filter((req) => req.requestType === 'INVENTORY_INWARD' && (req.status === 'pending' || req.status === 'PENDING_ADMIN_APPROVAL' || !req.status))
       .map((req) => {
         const reqData = req.requestData || {};
         return {

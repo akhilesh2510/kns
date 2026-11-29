@@ -40,6 +40,8 @@ const resolveModuleName = (req) => {
     case 'PURCHASE_ORDER':
       return 'Purchase Orders';
     case 'INVENTORY_INWARD':
+    case 'INVENTORY_EDIT':
+    case 'INVENTORY_DELETE':
       return 'Inventory';
     case 'PRODUCTION_PLAN':
       return 'Production Planning';
@@ -56,6 +58,10 @@ const getRequestTypeLabel = (req) => {
       return 'Purchase Order Creation';
     case 'INVENTORY_INWARD':
       return req.requestData?.mode === 'PO_LINKED' ? 'PO Inward Stock' : 'Direct Inward Stock';
+    case 'INVENTORY_EDIT':
+      return 'Inventory Edit';
+    case 'INVENTORY_DELETE':
+      return 'Inventory Deletion';
     case 'PRODUCTION_PLAN':
       return 'Production Plan';
     default:
@@ -123,7 +129,7 @@ export const ApprovalQueueView = () => {
 
   const pendingRequests = useMemo(() => {
     return (approvalQueue || [])
-      .filter((req) => req.status === 'pending' || !req.status)
+      .filter((req) => req.status === 'pending' || req.status === 'PENDING_ADMIN_APPROVAL' || !req.status)
       .map((req) => ({
         ...req,
         resolvedModule: resolveModuleName(req),

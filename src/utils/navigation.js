@@ -11,12 +11,15 @@ const VALID_TABS = new Set([
   'planning',
   'approvals',
   'rejected_orders',
+  'rejected_requests',
   'reports',
 ]);
 
 const TAB_ALIASES = {
   'purchase-orders': 'purchase_orders',
   'rejected-orders': 'rejected_orders',
+  'rejected-requests': 'rejected_orders',
+  'rejected_requests': 'rejected_orders',
   'order-pipeline': 'orders',
   'order_pipeline': 'orders',
   'production-planning': 'planning',

@@ -281,8 +281,8 @@ export const AuthProvider = ({ children }) => {
   const isManager = isPurchase;
   const isSales = currentUser.role === 'Sales' || currentUser.role === 'Worker' || currentUser.role === 'Sales Staff' || currentUser.role === 'Viewer';
   const isWorker = isSales;
-  // Inventory cannot be edited by anybody
-  const canEditInventory = false;
+  // Inventory actions: Admin has direct edit/delete, Purchase has approval-gated edit/delete
+  const canEditInventory = isAdmin || isPurchase;
   // General record editing/approving reserved for Admin
   const canEditData = isAdmin;
   const canEdit = canEditData;

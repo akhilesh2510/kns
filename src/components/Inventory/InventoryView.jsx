@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useInventory } from '../../context/InventoryContext';
 import { useAuth } from '../../context/AuthContext';
+import { useDb } from '../../context/DbContext';
 import { useDialog } from '../../context/DialogContext';
 import { 
   formatCurrency, 
@@ -46,7 +47,8 @@ import { SheetsStockRegister } from './SheetsStockRegister';
 export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
   const { products, categories, inwardLogs, archivedCoils = [], addProduct, updateProduct, deleteProduct, adjustStock, restoreCoilStock } = useInventory();
   const { currentUser, hasPermission, isAdmin, isManager, isWorker, canEditInventory, showAccessRestricted, canDownloadPdf } = useAuth();
-  const { prompt } = useDialog();
+  const { showToast, submitApprovalRequest } = useDb();
+  const { prompt, confirm } = useDialog();
 
   // Filter Controls State
   const [searchTerm, setSearchTerm] = useState('');
@@ -94,10 +96,10 @@ export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
   const [isReceiveModalOpen, setIsReceiveModalOpen] = useState(false);
   const [qrModalProduct, setQrModalProduct] = useState(null);
 
-  // Role-Based Permission Checks: Inventory cannot be edited by anybody
+  // Role-Based Permission Checks: Admin direct action, Purchase approval-gated
   const canAdd = false;
-  const canEdit = false;
-  const canDelete = false;
+  const canEdit = isAdmin || isManager;
+  const canDelete = isAdmin || isManager;
   const canAdjustStock = false;
   const canReceiveStock = hasPermission('RECEIVE_STOCK');
   const canViewCost = hasPermission('VIEW_COST_PRICE');
@@ -207,19 +209,126 @@ export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
   });
 
   const handleOpenAddModal = () => {
-    showAccessRestricted('Access Restricted: Inventory cannot be edited by anybody. Inventory records are protected against manual modifications.', 'Inventory Protected');
+    showAccessRestricted('Access Restricted: Inventory can only be added through inward receiving or approved transactions.', 'Inventory Protected');
   };
 
   const handleOpenEditModal = (product) => {
-    showAccessRestricted('Access Restricted: Inventory cannot be edited by anybody. Inventory records are protected against manual modifications.', 'Inventory Protected');
+    if (!canEdit) {
+      showAccessRestricted('Access Restricted: Only Purchase and Admin roles can edit inventory items.');
+      return;
+    }
+    setEditingProduct(product);
+    setIsProductModalOpen(true);
   };
 
-  const handleSaveProduct = (formData) => {
-    showAccessRestricted('Access Restricted: Inventory cannot be edited by anybody. Inventory records are protected against manual modifications.', 'Inventory Protected');
+  const handleSaveProduct = async (formData) => {
+    if (!editingProduct) return;
+
+    if (isAdmin) {
+      // Direct Admin execution: immediately updates Product in MongoDB and state
+      updateProduct(editingProduct.id, formData);
+      showToast({
+        type: 'success',
+        title: 'Inventory Item Updated',
+        message: `Successfully updated ${formData.name} in inventory.`,
+      });
+      setIsProductModalOpen(false);
+      setEditingProduct(null);
+      return;
+    }
+
+    // Purchase role: approval-gated
+    const reqId = `APPR-INV-EDIT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const res = await submitApprovalRequest({
+      requestId: reqId,
+      requestType: 'INVENTORY_EDIT',
+      status: 'PENDING_ADMIN_APPROVAL',
+      module: 'Inventory',
+      referenceId: editingProduct.sku || editingProduct.coilNo || editingProduct.id,
+      referenceModel: 'Product',
+      title: `Inventory Edit - ${formData.name}`,
+      description: `Edit request for ${formData.name} (${formData.sku || editingProduct.sku})`,
+      requestData: {
+        originalRecordId: editingProduct.id || editingProduct._id,
+        productId: editingProduct.id || editingProduct._id,
+        originalData: editingProduct,
+        proposedData: formData,
+      },
+    });
+
+    if (res && res.success) {
+      showToast({
+        type: 'success',
+        title: 'Edit Request Submitted',
+        message: `Inventory edit for ${formData.name} submitted for Admin approval. Official record remains unchanged until approved.`,
+      });
+    }
+    setIsProductModalOpen(false);
+    setEditingProduct(null);
   };
 
-  const handleDelete = (id, name) => {
-    showAccessRestricted('Access Restricted: Inventory cannot be edited by anybody. Inventory records cannot be deleted.', 'Inventory Protected');
+  const handleDelete = async (id, name) => {
+    if (!canDelete) {
+      showAccessRestricted('Access Restricted: Only Purchase and Admin roles can delete inventory items.');
+      return;
+    }
+
+    const target = products.find(p => p.id === id || p.sku === id || p.coilNo === id);
+    const itemName = name || target?.name || 'this item';
+    const itemSku = target?.sku || id;
+
+    if (isAdmin) {
+      const ok = await confirm({
+        title: 'Delete Inventory Record',
+        message: `Are you sure you want to permanently delete ${itemName} (${itemSku})? This will immediately remove it from MongoDB and active stock.`,
+        confirmText: 'Delete Record',
+        variant: 'danger',
+      });
+      if (ok) {
+        deleteProduct(id);
+        showToast({
+          type: 'success',
+          title: 'Inventory Item Deleted',
+          message: `Successfully removed ${itemName} from active inventory.`,
+        });
+      }
+      return;
+    }
+
+    // Purchase role: approval-gated
+    const ok = await confirm({
+      title: 'Request Inventory Deletion',
+      message: `Submit request to delete ${itemName} (${itemSku})? This will require Administrator approval before being removed from stock.`,
+      confirmText: 'Submit Deletion Request',
+      variant: 'danger',
+    });
+    if (ok) {
+      const reqId = `APPR-INV-DEL-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+      const res = await submitApprovalRequest({
+        requestId: reqId,
+        requestType: 'INVENTORY_DELETE',
+        status: 'PENDING_ADMIN_APPROVAL',
+        module: 'Inventory',
+        referenceId: target?.sku || target?.coilNo || id,
+        referenceModel: 'Product',
+        title: `Inventory Deletion - ${itemName}`,
+        description: `Deletion request for ${itemName} (${itemSku})`,
+        requestData: {
+          originalRecordId: id,
+          productId: id,
+          originalData: target || { id, name: itemName, sku: itemSku },
+          requestedAction: 'DELETE',
+        },
+      });
+
+      if (res && res.success) {
+        showToast({
+          type: 'success',
+          title: 'Deletion Request Submitted',
+          message: `Inventory deletion request for ${itemName} submitted for Admin approval. The item remains in stock until approved.`,
+        });
+      }
+    }
   };
 
   return (
@@ -929,7 +1038,6 @@ export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
                                 <span>QR Tag</span>
                               </button>
 
-                              {/* Inventory cannot be edited by anybody */}
                               {canEdit && (
                                 <button
                                   onClick={() => handleOpenEditModal(product)}
@@ -969,7 +1077,10 @@ export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
       {/* Modals */}
       <ProductModal
         isOpen={isProductModalOpen}
-        onClose={() => setIsProductModalOpen(false)}
+        onClose={() => {
+          setIsProductModalOpen(false);
+          setEditingProduct(null);
+        }}
         onSave={handleSaveProduct}
         onDelete={(id, name) => handleDelete(id, name)}
         product={editingProduct}

@@ -1,5 +1,6 @@
 import { getAuthenticatedUser } from './authHandler.js';
 import {
+  isProductionEnv,
   logger,
   persistIngestedFrontendLog,
   redactString,
@@ -38,6 +39,19 @@ export async function handleLogsRequest({
 
   // POST /api/logs/ingest — Authenticated, rate-limited frontend error logging
   if (url === '/api/logs/ingest' && method === 'POST') {
+    if (isProductionEnv()) {
+      return {
+        handled: true,
+        statusCode: 200,
+        payload: {
+          success: true,
+          disabled: true,
+          message: 'Frontend log ingestion is disabled in production.',
+          requestId: reqId,
+        },
+      };
+    }
+
     if (!user) {
       return {
         handled: true,

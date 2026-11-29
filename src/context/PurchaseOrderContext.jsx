@@ -225,7 +225,7 @@ export const PurchaseOrderProvider = ({ children }) => {
   const approvePurchaseOrder = async (id, adminUser = null) => {
     // If request exists in MongoDB approvalQueue, approve it through the API first
     const queueItem = (approvalQueue || []).find(
-      r => (r.referenceId === id || r.requestData?.poNumber === id || r.requestData?.id === id) && r.status === 'pending'
+      r => (r.referenceId === id || r.requestData?.poNumber === id || r.requestData?.id === id) && (r.status === 'pending' || r.status === 'PENDING_ADMIN_APPROVAL' || !r.status)
     );
     let handledByCentralQueue = false;
     if (queueItem && approveApprovalRequest) {
@@ -278,7 +278,7 @@ export const PurchaseOrderProvider = ({ children }) => {
   const rejectPurchaseOrder = async (id, reason = 'Rejected by Admin', adminUser = null) => {
     // If request exists in MongoDB approvalQueue, reject it through the API first
     const queueItem = (approvalQueue || []).find(
-      r => (r.referenceId === id || r.requestData?.poNumber === id || r.requestData?.id === id) && r.status === 'pending'
+      r => (r.referenceId === id || r.requestData?.poNumber === id || r.requestData?.id === id) && (r.status === 'pending' || r.status === 'PENDING_ADMIN_APPROVAL' || !r.status)
     );
     let handledByCentralQueue = false;
     if (queueItem && rejectApprovalRequest) {

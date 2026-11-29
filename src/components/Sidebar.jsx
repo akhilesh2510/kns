@@ -25,13 +25,15 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
   const { currentUser, isAdmin, canViewReports, canAccessRejectedOrders } = useAuth();
   const { approvalQueue = [], rejectedOrders = [] } = useDb();
 
-  const dbPendingInwardCount = approvalQueue.filter(r => r.requestType === 'INVENTORY_INWARD' && r.status === 'pending').length;
+  const isPendingApproval = (r) => r && (r.status === 'pending' || r.status === 'PENDING_ADMIN_APPROVAL' || !r.status);
+
+  const dbPendingInwardCount = approvalQueue.filter(r => r.requestType === 'INVENTORY_INWARD' && isPendingApproval(r)).length;
   const effectiveInwardCount = dbPendingInwardCount > 0 ? dbPendingInwardCount : pendingInwards.length;
 
-  const dbPendingOrderCount = approvalQueue.filter(r => r.requestType === 'ORDER' && r.status === 'pending').length;
+  const dbPendingOrderCount = approvalQueue.filter(r => r.requestType === 'ORDER' && isPendingApproval(r)).length;
   const effectiveOrderCount = dbPendingOrderCount > 0 ? dbPendingOrderCount : (orderMetrics?.pendingApprovalCount || 0);
 
-  const dbPendingPOCount = approvalQueue.filter(r => r.requestType === 'PURCHASE_ORDER' && r.status === 'pending').length;
+  const dbPendingPOCount = approvalQueue.filter(r => r.requestType === 'PURCHASE_ORDER' && isPendingApproval(r)).length;
   const pendingPOApprovalCount = purchaseOrders.filter(p => p.status === 'Pending Approval' || p.approvalStatus === 'Pending Approval').length;
   const effectivePOCount = dbPendingPOCount > 0 ? dbPendingPOCount : pendingPOApprovalCount;
 
@@ -71,7 +73,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
     };
   }, []);
 
-  const totalPendingApprovals = (approvalQueue || []).filter(r => r.status === 'pending' || !r.status).length;
+  const totalPendingApprovals = (approvalQueue || []).filter(isPendingApproval).length;
   const totalRejectedOrders = (rejectedOrders || []).filter(r => r.status === 'rejected' || !r.status).length;
 
   const navItems = [
@@ -85,7 +87,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
     },
     ...(canAccessRejectedOrders ? [{
       id: 'rejected_orders',
-      label: 'Rejected Orders',
+      label: 'Rejected Requests',
       icon: RotateCcw,
       badge: totalRejectedOrders > 0 ? totalRejectedOrders : undefined,
       badgeColor: totalRejectedOrders > 0 ? 'var(--status-danger-text)' : undefined

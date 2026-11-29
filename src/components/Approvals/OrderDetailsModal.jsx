@@ -16,6 +16,8 @@ import {
   Info,
   Loader2,
   ShieldCheck,
+  Trash2,
+  Edit3,
 } from 'lucide-react';
 import './OrderDetailsModal.css';
 
@@ -149,22 +151,67 @@ export const OrderDetailsModal = ({
     return diffs;
   }, [prevData, liveOrder]);
 
+  const reqType = queueItem?.requestType || '';
+
+  const inventoryEditDiffs = useMemo(() => {
+    if (reqType !== 'INVENTORY_EDIT') return [];
+    const orig = queueItem?.requestData?.originalData || queueItem?.orderData?.originalData || liveOrder || {};
+    const prop = queueItem?.requestData?.proposedData || queueItem?.orderData?.proposedData || queueItem?.requestData || queueItem?.orderData || {};
+    const fields = [
+      { key: 'name', label: 'Item Name' },
+      { key: 'category', label: 'Category' },
+      { key: 'coilNo', label: 'Coil / Batch No' },
+      { key: 'sku', label: 'SKU' },
+      { key: 'size', label: 'Size / Dimensions' },
+      { key: 'grade', label: 'Grade' },
+      { key: 'quantity', label: 'Quantity / Weight', fmt: (v) => `${parseFloat(v || 0).toFixed(3)} MT` },
+      { key: 'minThreshold', label: 'Min Alert Threshold', fmt: (v) => `${v ?? 0} MT` },
+      { key: 'unitPrice', label: 'Unit Price / Selling Rate', fmt: (v) => formatCurrency(v || 0) },
+      { key: 'costPrice', label: 'Cost Price / Purchase Rate', fmt: (v) => formatCurrency(v || 0) },
+      { key: 'supplier', label: 'Supplier / Mill' },
+      { key: 'location', label: 'Storage Location' },
+      { key: 'description', label: 'Description / Notes' },
+    ];
+    return fields.map((f) => {
+      const oldVal = orig[f.key];
+      const newVal = prop[f.key];
+      const isChanged = String(oldVal ?? '').trim() !== String(newVal ?? '').trim();
+      return {
+        label: f.label,
+        before: f.fmt ? f.fmt(oldVal) : String(oldVal ?? '—'),
+        after: f.fmt ? f.fmt(newVal) : String(newVal ?? '—'),
+        isChanged,
+      };
+    });
+  }, [reqType, queueItem]);
+
   const handleApproveFromDetail = async () => {
     if (!canApproveOrReject || !queueItem || isSubmitting) return;
 
+    const actionName =
+      reqType === 'INVENTORY_DELETE'
+        ? 'Inventory Deletion'
+        : reqType === 'INVENTORY_EDIT'
+        ? 'Inventory Modification'
+        : `${queueItem.module || ''} Order`;
+
     const ok = await confirm({
-      title: `Approve ${queueItem.module || ''} Order`,
-      message: `Confirm approval for ${queueItem.referenceId}? This will apply all changes to the ${queueItem.module} module and remove the request from the active Approval Queue.`,
+      title: `Approve ${actionName}`,
+      message:
+        reqType === 'INVENTORY_DELETE'
+          ? `Confirm permanent deletion of ${queueItem.referenceId}? This will remove the item from inventory and MongoDB.`
+          : `Confirm approval for ${queueItem.referenceId}? This will apply all changes to the ${queueItem.module} module and remove the request from the active Approval Queue.`,
       details: [
-        { label: 'Order / Reference', value: queueItem.referenceId, highlight: true },
+        { label: 'Reference / Item', value: queueItem.referenceId, highlight: true },
+        { label: 'Action / Type', value: reqType },
         { label: 'Module', value: queueItem.module },
         { label: 'Revision', value: `Rev #${queueItem.revisionNumber || 0}` },
         ...(liveOrder.totalAmount
           ? [{ label: 'Grand Total', value: formatCurrency(liveOrder.totalAmount), color: 'var(--accent-text)' }]
           : []),
       ],
-      confirmText: 'Approve Order',
-      variant: 'success',
+      confirmText: reqType === 'INVENTORY_DELETE' ? 'Approve & Delete' : 'Approve Order',
+      variant: reqType === 'INVENTORY_DELETE' ? 'danger' : 'success',
     });
 
     if (!ok) return;
@@ -184,16 +231,17 @@ export const OrderDetailsModal = ({
     if (!canApproveOrReject || !queueItem || isSubmitting) return;
 
     const reason = await prompt({
-      title: `Reject ${queueItem.module || ''} Order`,
+      title: `Reject ${queueItem.module || ''} Request`,
       message: `Enter mandatory rejection remarks for ${queueItem.referenceId}:`,
       details: [
-        { label: 'Order / Reference', value: queueItem.referenceId, highlight: true },
+        { label: 'Reference / Item', value: queueItem.referenceId, highlight: true },
+        { label: 'Action / Type', value: reqType },
         { label: 'Module', value: queueItem.module },
         { label: 'Current Revision', value: `Rev #${queueItem.revisionNumber || 0}` },
       ],
       defaultValue: '',
       placeholder: 'Explain what needs to be corrected (required)...',
-      confirmText: 'Reject Order',
+      confirmText: 'Reject Request',
       variant: 'danger',
     });
 
@@ -218,7 +266,8 @@ export const OrderDetailsModal = ({
     }
   };
 
-  const reqType = queueItem?.requestType || '';
+  const origItem = queueItem?.requestData?.originalData || queueItem?.orderData?.originalData || liveOrder || {};
+  const propItem = queueItem?.requestData?.proposedData || queueItem?.orderData?.proposedData || queueItem?.requestData || queueItem?.orderData || {};
   const items = Array.isArray(liveOrder.items) ? liveOrder.items : [];
   const historyList = Array.isArray(queueItem?.revisionHistory)
     ? queueItem.revisionHistory
@@ -271,7 +320,7 @@ export const OrderDetailsModal = ({
                 <Clock size={13} />
                 <span>
                   {detailData?.source === 'rejectedOrders'
-                    ? 'In Rejected Orders Queue (Awaiting Correction)'
+                    ? 'In Rejected Requests Queue (Awaiting Correction)'
                     : 'Awaiting Admin Decision (Read-Only)'}
                 </span>
               </span>
@@ -427,246 +476,437 @@ export const OrderDetailsModal = ({
             </div>
           )}
 
-          {/* 2. ORDER INFORMATION */}
-          <div className="odm-section">
-            <div className="odm-section-header">
-              <div className="odm-section-title">
-                <FileText size={16} />
-                <span>Order Information</span>
-              </div>
-              <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>
-                {queueItem.module}
-              </span>
-            </div>
-
-            <div className="odm-fields-grid">
-              <div className="odm-field">
-                <span className="odm-field-label">
-                  {reqType === 'PURCHASE_ORDER' ? 'Purchase Order Number' : reqType === 'ORDER' ? 'Sales Order Number' : 'Reference Number'}
-                </span>
-                <span className="odm-field-value" style={{ fontFamily: 'monospace', color: 'var(--accent-text)' }}>
-                  {liveOrder.poNumber || liveOrder.orderId || queueItem.referenceId}
-                </span>
-              </div>
-
-              <div className="odm-field">
-                <span className="odm-field-label">Current Order Status</span>
-                <span className="odm-field-value">{liveOrder.status || queueItem.status}</span>
-              </div>
-
-              <div className="odm-field">
-                <span className="odm-field-label">Approval Status</span>
-                <span className="odm-field-value">{liveOrder.approvalStatus || queueItem.status}</span>
-              </div>
-
-              <div className="odm-field">
-                <span className="odm-field-label">Order / Issue Date</span>
-                <span className="odm-field-value">
-                  {formatDateTime(liveOrder.issueDate || liveOrder.date || liveOrder.createdAt || queueItem.requestedAt)}
-                </span>
-              </div>
-
-              {(liveOrder.expectedDeliveryDate || liveOrder.expiryDate || liveOrder.dueDate) && (
-                <div className="odm-field">
-                  <span className="odm-field-label">
-                    {liveOrder.expiryDate ? 'Expiry / Delivery Target' : 'Expected Delivery / Due Date'}
-                  </span>
-                  <span className="odm-field-value">
-                    {formatDateTime(liveOrder.expectedDeliveryDate || liveOrder.expiryDate || liveOrder.dueDate)}
+          {reqType === 'INVENTORY_EDIT' ? (
+            /* Dedicated INVENTORY_EDIT view */
+            <>
+              <div className="odm-section">
+                <div className="odm-section-header">
+                  <div className="odm-section-title">
+                    <Edit3 size={16} />
+                    <span>Inventory Modification Request Details</span>
+                  </div>
+                  <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>
+                    Approval Required
                   </span>
                 </div>
-              )}
-
-              {(liveOrder.vendorName || liveOrder.supplierName || liveOrder.supplier) && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Supplier / Vendor Name</span>
-                  <span className="odm-field-value">{liveOrder.vendorName || liveOrder.supplierName || liveOrder.supplier}</span>
-                </div>
-              )}
-
-              {(liveOrder.vendorGstin || liveOrder.gstNumber) && (
-                <div className="odm-field">
-                  <span className="odm-field-label">GSTIN</span>
-                  <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>
-                    {liveOrder.vendorGstin || liveOrder.gstNumber}
-                  </span>
-                </div>
-              )}
-
-              {(liveOrder.vendorEmail || liveOrder.customerEmail) && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Email</span>
-                  <span className="odm-field-value">{liveOrder.vendorEmail || liveOrder.customerEmail}</span>
-                </div>
-              )}
-
-              {(liveOrder.vendorPhone || liveOrder.customerPhone) && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Phone</span>
-                  <span className="odm-field-value">{liveOrder.vendorPhone || liveOrder.customerPhone}</span>
-                </div>
-              )}
-
-              {liveOrder.customerName && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Customer Name</span>
-                  <span className="odm-field-value">
-                    {liveOrder.customerName} {liveOrder.customerNumber ? `(${liveOrder.customerNumber})` : ''}
-                  </span>
-                </div>
-              )}
-
-              {(liveOrder.deliveryLocation || liveOrder.shippingAddress || liveOrder.location) && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Delivery / Storage Location</span>
-                  <span className="odm-field-value">
-                    {liveOrder.deliveryLocation || liveOrder.shippingAddress || liveOrder.location}
-                  </span>
-                </div>
-              )}
-
-              {liveOrder.billingAddress && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Billing Address</span>
-                  <span className="odm-field-value">{liveOrder.billingAddress}</span>
-                </div>
-              )}
-
-              {liveOrder.paymentTerms && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Payment Terms</span>
-                  <span className="odm-field-value">{liveOrder.paymentTerms}</span>
-                </div>
-              )}
-
-              {liveOrder.deliveryTerms && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Delivery Terms</span>
-                  <span className="odm-field-value">{liveOrder.deliveryTerms}</span>
-                </div>
-              )}
-
-              {liveOrder.creditPeriodDays !== undefined && (
-                <div className="odm-field">
-                  <span className="odm-field-label">Credit Period</span>
-                  <span className="odm-field-value">{liveOrder.creditPeriodDays} Days</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 3. PRODUCT & ITEM DETAILS */}
-          <div className="odm-section">
-            <div className="odm-section-header">
-              <div className="odm-section-title">
-                <Package size={16} />
-                <span>Product &amp; Item Details</span>
-              </div>
-              {items.length > 0 && (
-                <span className="badge badge-secondary" style={{ fontSize: '0.7rem' }}>
-                  {items.length} Line Item(s)
-                </span>
-              )}
-            </div>
-
-            {items.length > 0 ? (
-              <div className="table-container">
-                <table className="custom-table" style={{ fontSize: '0.8rem' }}>
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>Material / Product</th>
-                      <th>Grade</th>
-                      <th>Dimensions (mm)</th>
-                      <th>Qty (MT)</th>
-                      <th>Rate / MT</th>
-                      <th>Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {items.map((it, idx) => {
-                      const qty = parseFloat(it.quantityMT ?? it.quantity ?? 0);
-                      const rate = parseFloat(it.ratePerMT ?? it.unitPrice ?? it.basicRate ?? 0);
-                      const amt = parseFloat(it.amount ?? it.lineTotal ?? qty * rate);
-                      return (
-                        <tr key={idx}>
-                          <td>{idx + 1}</td>
-                          <td>
-                            <strong>{it.materialType || it.name || it.productName || 'Steel Material'}</strong>
-                            {it.sku && <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{it.sku}</div>}
-                          </td>
-                          <td>{it.grade || '—'}</td>
-                          <td>
-                            {it.thickness || 0} × {it.width || 0}
-                            {it.length ? ` × ${it.length}` : ''}
-                          </td>
-                          <td style={{ fontWeight: '700' }}>{qty.toFixed(3)} MT</td>
-                          <td>{formatCurrency(rate)}</td>
-                          <td style={{ fontWeight: '800', color: 'var(--accent-text)' }}>{formatCurrency(amt)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              /* Inventory Inward or Production Plan single-item schema display */
-              <div className="odm-fields-grid">
-                <div className="odm-field">
-                  <span className="odm-field-label">Coil / Batch Number</span>
-                  <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>
-                    {liveOrder.coilNo || queueItem.referenceId}
-                  </span>
-                </div>
-                <div className="odm-field">
-                  <span className="odm-field-label">Material &amp; Grade</span>
-                  <span className="odm-field-value">
-                    {liveOrder.materialType || liveOrder.productData?.materialType || 'Steel'} • {liveOrder.grade || liveOrder.productData?.grade || 'IS 2062'}
-                  </span>
-                </div>
-                <div className="odm-field">
-                  <span className="odm-field-label">Weight (MT)</span>
-                  <span className="odm-field-value" style={{ color: 'var(--status-success-text)', fontWeight: '800' }}>
-                    {parseFloat(liveOrder.summaryWeightMT || liveOrder.quantity || liveOrder.usedCoilWeight || 0).toFixed(3)} MT
-                  </span>
-                </div>
-                {liveOrder.inwardDetails?.basicRate && (
+                <div className="odm-fields-grid">
                   <div className="odm-field">
-                    <span className="odm-field-label">Basic Rate / MT</span>
-                    <span className="odm-field-value">{formatCurrency(liveOrder.inwardDetails.basicRate)}</span>
+                    <span className="odm-field-label">Reference SKU</span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace', color: 'var(--accent-text)' }}>
+                      {origItem.sku || queueItem.referenceId}
+                    </span>
                   </div>
-                )}
+                  <div className="odm-field">
+                    <span className="odm-field-label">Coil / Batch No</span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>
+                      {origItem.coilNo || 'N/A'}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Current Product Name</span>
+                    <span className="odm-field-value">{origItem.name || 'N/A'}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Category / Material</span>
+                    <span className="odm-field-value">
+                      {origItem.category || 'Coils'} • {origItem.materialType || 'Steel'}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Requested By</span>
+                    <span className="odm-field-value">
+                      {queueItem.requestedBy?.name || 'Purchase Role'} ({queueItem.requestedBy?.role || 'Purchase'})
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Submission Date</span>
+                    <span className="odm-field-value">{formatDateTime(queueItem.requestedAt)}</span>
+                  </div>
+                </div>
               </div>
-            )}
 
-            {/* Totals Breakdown */}
-            {(liveOrder.subtotal !== undefined || liveOrder.gstAmount !== undefined || liveOrder.totalAmount !== undefined) && (
-              <div className="odm-totals-bar">
-                {liveOrder.subtotal !== undefined && (
-                  <div className="odm-total-item">
-                    <span className="odm-field-label">Subtotal</span>
-                    <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{formatCurrency(liveOrder.subtotal)}</span>
+              {/* Before vs After Field Modifications Table */}
+              <div className="odm-section">
+                <div className="odm-section-header">
+                  <div className="odm-section-title">
+                    <Package size={16} />
+                    <span>Proposed Field Modifications (Original vs. Proposed)</span>
                   </div>
-                )}
-                {(liveOrder.gstAmount !== undefined || liveOrder.taxAmount !== undefined) && (
-                  <div className="odm-total-item">
-                    <span className="odm-field-label">GST / Tax ({liveOrder.gstRatePercent || 18}%)</span>
-                    <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>
-                      {formatCurrency(liveOrder.gstAmount ?? liveOrder.taxAmount ?? 0)}
+                </div>
+                <div className="table-container">
+                  <table className="custom-table" style={{ fontSize: '0.8rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Field Name</th>
+                        <th>Original (Current in Database)</th>
+                        <th>Proposed (Awaiting Approval)</th>
+                        <th style={{ width: '120px' }}>Change Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inventoryEditDiffs.map((d, idx) => (
+                        <tr
+                          key={idx}
+                          style={d.isChanged ? { backgroundColor: 'rgba(234, 179, 8, 0.08)' } : {}}
+                        >
+                          <td style={{ fontWeight: '700' }}>{d.label}</td>
+                          <td style={{ color: d.isChanged ? 'var(--status-danger-text)' : 'inherit' }}>
+                            {d.before}
+                          </td>
+                          <td
+                            style={{
+                              color: d.isChanged ? 'var(--status-success-text)' : 'inherit',
+                              fontWeight: d.isChanged ? '800' : 'normal',
+                            }}
+                          >
+                            {d.after}
+                          </td>
+                          <td>
+                            {d.isChanged ? (
+                              <span className="badge badge-warning" style={{ fontSize: '0.68rem' }}>
+                                Modified
+                              </span>
+                            ) : (
+                              <span className="badge badge-secondary" style={{ fontSize: '0.68rem', opacity: 0.6 }}>
+                                Unchanged
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : reqType === 'INVENTORY_DELETE' ? (
+            /* Dedicated INVENTORY_DELETE view */
+            <>
+              <div
+                style={{
+                  padding: '1.25rem',
+                  borderRadius: 'var(--radius-md)',
+                  backgroundColor: 'var(--status-danger-bg)',
+                  border: '1px solid var(--status-danger-border)',
+                  color: 'var(--status-danger-text)',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.85rem',
+                  marginBottom: '1rem',
+                }}
+              >
+                <Trash2 size={24} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <div style={{ fontWeight: '800', fontSize: '0.95rem', marginBottom: '0.25rem' }}>
+                    Permanent Inventory Deletion Request
+                  </div>
+                  <div style={{ fontSize: '0.82rem', lineHeight: '1.4' }}>
+                    The Purchase user has requested to permanently delete this material from stock and remove its record from MongoDB. Review the product snapshot below before approving or rejecting.
+                  </div>
+                </div>
+              </div>
+
+              <div className="odm-section">
+                <div className="odm-section-header">
+                  <div className="odm-section-title">
+                    <Package size={16} />
+                    <span>Product Snapshot to be Deleted</span>
+                  </div>
+                  <span className="badge badge-danger" style={{ fontSize: '0.7rem' }}>
+                    Marked for Deletion
+                  </span>
+                </div>
+
+                <div className="odm-fields-grid">
+                  <div className="odm-field">
+                    <span className="odm-field-label">Product Name</span>
+                    <span className="odm-field-value" style={{ fontWeight: '700' }}>{origItem.name || 'N/A'}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">SKU</span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>{origItem.sku || queueItem.referenceId}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Coil / Batch Number</span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>{origItem.coilNo || 'N/A'}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Category / Material</span>
+                    <span className="odm-field-value">{origItem.category || 'Coils'} • {origItem.materialType || 'Steel'}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Grade &amp; Dimensions</span>
+                    <span className="odm-field-value">{origItem.grade || '—'} ({origItem.size || '—'})</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Current Stock Quantity</span>
+                    <span className="odm-field-value" style={{ fontWeight: '800', color: 'var(--status-danger-text)' }}>
+                      {parseFloat(origItem.quantity || 0).toFixed(3)} MT
                     </span>
                   </div>
-                )}
-                {liveOrder.totalAmount !== undefined && (
-                  <div className="odm-total-item">
-                    <span className="odm-field-label">Final Order Total</span>
-                    <span style={{ fontSize: '1.15rem', fontWeight: '900', color: 'var(--accent-primary)' }}>
-                      {formatCurrency(liveOrder.totalAmount)}
+                  <div className="odm-field">
+                    <span className="odm-field-label">Storage Location</span>
+                    <span className="odm-field-value">{origItem.location || 'Warehouse'}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Supplier / Mill</span>
+                    <span className="odm-field-value">{origItem.supplier || 'N/A'}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Selling Rate / Purchase Rate</span>
+                    <span className="odm-field-value">{formatCurrency(origItem.unitPrice || 0)} / {formatCurrency(origItem.costPrice || 0)}</span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Deletion Requested By</span>
+                    <span className="odm-field-value">{queueItem.requestedBy?.name || 'Purchase Role'} ({formatDateTime(queueItem.requestedAt)})</span>
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* 2. ORDER INFORMATION */}
+              <div className="odm-section">
+                <div className="odm-section-header">
+                  <div className="odm-section-title">
+                    <FileText size={16} />
+                    <span>Order Information</span>
+                  </div>
+                  <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>
+                    {queueItem.module}
+                  </span>
+                </div>
+
+                <div className="odm-fields-grid">
+                  <div className="odm-field">
+                    <span className="odm-field-label">
+                      {reqType === 'PURCHASE_ORDER' ? 'Purchase Order Number' : reqType === 'ORDER' ? 'Sales Order Number' : 'Reference Number'}
                     </span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace', color: 'var(--accent-text)' }}>
+                      {liveOrder.poNumber || liveOrder.orderId || queueItem.referenceId}
+                    </span>
+                  </div>
+
+                  <div className="odm-field">
+                    <span className="odm-field-label">Current Order Status</span>
+                    <span className="odm-field-value">{liveOrder.status || queueItem.status}</span>
+                  </div>
+
+                  <div className="odm-field">
+                    <span className="odm-field-label">Approval Status</span>
+                    <span className="odm-field-value">{liveOrder.approvalStatus || queueItem.status}</span>
+                  </div>
+
+                  <div className="odm-field">
+                    <span className="odm-field-label">Order / Issue Date</span>
+                    <span className="odm-field-value">
+                      {formatDateTime(liveOrder.issueDate || liveOrder.date || liveOrder.createdAt || queueItem.requestedAt)}
+                    </span>
+                  </div>
+
+                  {(liveOrder.expectedDeliveryDate || liveOrder.expiryDate || liveOrder.dueDate) && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">
+                        {liveOrder.expiryDate ? 'Expiry / Delivery Target' : 'Expected Delivery / Due Date'}
+                      </span>
+                      <span className="odm-field-value">
+                        {formatDateTime(liveOrder.expectedDeliveryDate || liveOrder.expiryDate || liveOrder.dueDate)}
+                      </span>
+                    </div>
+                  )}
+
+                  {(liveOrder.vendorName || liveOrder.supplierName || liveOrder.supplier) && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Supplier / Vendor Name</span>
+                      <span className="odm-field-value">{liveOrder.vendorName || liveOrder.supplierName || liveOrder.supplier}</span>
+                    </div>
+                  )}
+
+                  {(liveOrder.vendorGstin || liveOrder.gstNumber) && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">GSTIN</span>
+                      <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>
+                        {liveOrder.vendorGstin || liveOrder.gstNumber}
+                      </span>
+                    </div>
+                  )}
+
+                  {(liveOrder.vendorEmail || liveOrder.customerEmail) && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Email</span>
+                      <span className="odm-field-value">{liveOrder.vendorEmail || liveOrder.customerEmail}</span>
+                    </div>
+                  )}
+
+                  {(liveOrder.vendorPhone || liveOrder.customerPhone) && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Phone</span>
+                      <span className="odm-field-value">{liveOrder.vendorPhone || liveOrder.customerPhone}</span>
+                    </div>
+                  )}
+
+                  {liveOrder.customerName && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Customer Name</span>
+                      <span className="odm-field-value">
+                        {liveOrder.customerName} {liveOrder.customerNumber ? `(${liveOrder.customerNumber})` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {(liveOrder.deliveryLocation || liveOrder.shippingAddress || liveOrder.location) && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Delivery / Storage Location</span>
+                      <span className="odm-field-value">
+                        {liveOrder.deliveryLocation || liveOrder.shippingAddress || liveOrder.location}
+                      </span>
+                    </div>
+                  )}
+
+                  {liveOrder.billingAddress && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Billing Address</span>
+                      <span className="odm-field-value">{liveOrder.billingAddress}</span>
+                    </div>
+                  )}
+
+                  {liveOrder.paymentTerms && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Payment Terms</span>
+                      <span className="odm-field-value">{liveOrder.paymentTerms}</span>
+                    </div>
+                  )}
+
+                  {liveOrder.deliveryTerms && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Delivery Terms</span>
+                      <span className="odm-field-value">{liveOrder.deliveryTerms}</span>
+                    </div>
+                  )}
+
+                  {liveOrder.creditPeriodDays !== undefined && (
+                    <div className="odm-field">
+                      <span className="odm-field-label">Credit Period</span>
+                      <span className="odm-field-value">{liveOrder.creditPeriodDays} Days</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. PRODUCT & ITEM DETAILS */}
+              <div className="odm-section">
+                <div className="odm-section-header">
+                  <div className="odm-section-title">
+                    <Package size={16} />
+                    <span>Product &amp; Item Details</span>
+                  </div>
+                  {items.length > 0 && (
+                    <span className="badge badge-secondary" style={{ fontSize: '0.7rem' }}>
+                      {items.length} Line Item(s)
+                    </span>
+                  )}
+                </div>
+
+                {items.length > 0 ? (
+                  <div className="table-container">
+                    <table className="custom-table" style={{ fontSize: '0.8rem' }}>
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Material / Product</th>
+                          <th>Grade</th>
+                          <th>Dimensions (mm)</th>
+                          <th>Qty (MT)</th>
+                          <th>Rate / MT</th>
+                          <th>Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {items.map((it, idx) => {
+                          const qty = parseFloat(it.quantityMT ?? it.quantity ?? 0);
+                          const rate = parseFloat(it.ratePerMT ?? it.unitPrice ?? it.basicRate ?? 0);
+                          const amt = parseFloat(it.amount ?? it.lineTotal ?? qty * rate);
+                          return (
+                            <tr key={idx}>
+                              <td>{idx + 1}</td>
+                              <td>
+                                <strong>{it.materialType || it.name || it.productName || 'Steel Material'}</strong>
+                                {it.sku && <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{it.sku}</div>}
+                              </td>
+                              <td>{it.grade || '—'}</td>
+                              <td>
+                                {it.thickness || 0} × {it.width || 0}
+                                {it.length ? ` × ${it.length}` : ''}
+                              </td>
+                              <td style={{ fontWeight: '700' }}>{qty.toFixed(3)} MT</td>
+                              <td>{formatCurrency(rate)}</td>
+                              <td style={{ fontWeight: '800', color: 'var(--accent-text)' }}>{formatCurrency(amt)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  /* Inventory Inward or Production Plan single-item schema display */
+                  <div className="odm-fields-grid">
+                    <div className="odm-field">
+                      <span className="odm-field-label">Coil / Batch Number</span>
+                      <span className="odm-field-value" style={{ fontFamily: 'monospace' }}>
+                        {liveOrder.coilNo || queueItem.referenceId}
+                      </span>
+                    </div>
+                    <div className="odm-field">
+                      <span className="odm-field-label">Material &amp; Grade</span>
+                      <span className="odm-field-value">
+                        {liveOrder.materialType || liveOrder.productData?.materialType || 'Steel'} • {liveOrder.grade || liveOrder.productData?.grade || 'IS 2062'}
+                      </span>
+                    </div>
+                    <div className="odm-field">
+                      <span className="odm-field-label">Weight (MT)</span>
+                      <span className="odm-field-value" style={{ color: 'var(--status-success-text)', fontWeight: '800' }}>
+                        {parseFloat(liveOrder.summaryWeightMT || liveOrder.quantity || liveOrder.usedCoilWeight || 0).toFixed(3)} MT
+                      </span>
+                    </div>
+                    {liveOrder.inwardDetails?.basicRate && (
+                      <div className="odm-field">
+                        <span className="odm-field-label">Basic Rate / MT</span>
+                        <span className="odm-field-value">{formatCurrency(liveOrder.inwardDetails.basicRate)}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Totals Breakdown */}
+                {(liveOrder.subtotal !== undefined || liveOrder.gstAmount !== undefined || liveOrder.totalAmount !== undefined) && (
+                  <div className="odm-totals-bar">
+                    {liveOrder.subtotal !== undefined && (
+                      <div className="odm-total-item">
+                        <span className="odm-field-label">Subtotal</span>
+                        <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{formatCurrency(liveOrder.subtotal)}</span>
+                      </div>
+                    )}
+                    {(liveOrder.gstAmount !== undefined || liveOrder.taxAmount !== undefined) && (
+                      <div className="odm-total-item">
+                        <span className="odm-field-label">GST / Tax ({liveOrder.gstRatePercent || 18}%)</span>
+                        <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>
+                          {formatCurrency(liveOrder.gstAmount ?? liveOrder.taxAmount ?? 0)}
+                        </span>
+                      </div>
+                    )}
+                    {liveOrder.totalAmount !== undefined && (
+                      <div className="odm-total-item">
+                        <span className="odm-field-label">Final Order Total</span>
+                        <span style={{ fontSize: '1.15rem', fontWeight: '900', color: 'var(--accent-primary)' }}>
+                          {formatCurrency(liveOrder.totalAmount)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
+            </>
+          )}
 
           {/* 4. ADDITIONAL INFORMATION */}
           <div className="odm-section">

@@ -31,7 +31,7 @@ const SENSITIVE_VALUE_PATTERNS = [
   /(password|secret|token|apiKey|auth_token)=([^&\s'"]+)/gi,
 ];
 
-function isProductionEnv() {
+export function isProductionEnv() {
   return (
     process.env.NODE_ENV === 'production' ||
     process.env.RENDER === 'true' ||
@@ -257,6 +257,7 @@ async function processFileQueue() {
 }
 
 export async function flushLogs() {
+  if (isProductionEnv()) return;
   if (fileWriteTimer) {
     clearTimeout(fileWriteTimer);
     fileWriteTimer = null;
@@ -267,6 +268,7 @@ export async function flushLogs() {
 }
 
 function enqueueFileWrite(entry) {
+  if (isProductionEnv()) return;
   // Deduplicate rapid identical logs in a short window
   const dedupKey = `${entry.component}:${entry.level}:${entry.module}:${entry.operation}:${entry.message}:${entry.requestId || ''}`;
   const now = Date.now();
@@ -394,6 +396,9 @@ export function createLogEntry({
 }
 
 export function logEvent(params) {
+  if (isProductionEnv()) {
+    return null;
+  }
   try {
     const entry = createLogEntry(params);
     const minLevel = getMinLogLevelValue();
@@ -409,6 +414,9 @@ export function logEvent(params) {
 }
 
 export function persistIngestedFrontendLog(entry) {
+  if (isProductionEnv()) {
+    return null;
+  }
   try {
     const normalized = createLogEntry({
       ...entry,

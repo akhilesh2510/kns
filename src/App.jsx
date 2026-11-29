@@ -174,7 +174,7 @@ function AppContent() {
               <ApprovalQueueView />
             )}
 
-            {activeTab === 'rejected_orders' && canAccessRejectedOrders && (
+            {(activeTab === 'rejected_orders' || activeTab === 'rejected_requests') && canAccessRejectedOrders && (
               <RejectedOrdersView />
             )}
 
@@ -182,7 +182,7 @@ function AppContent() {
               <ReportsView />
             )}
 
-            {!['dashboard', 'inventory', 'orders', 'purchase_orders', 'planning', 'approvals', 'rejected_orders', 'reports'].includes(activeTab) && (
+            {!['dashboard', 'inventory', 'orders', 'purchase_orders', 'planning', 'approvals', 'rejected_orders', 'rejected_requests', 'reports'].includes(activeTab) && (
               <PageNotFoundView onGoHome={() => setActiveTab('dashboard')} />
             )}
           </ErrorBoundary>

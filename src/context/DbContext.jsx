@@ -215,7 +215,7 @@ export const DbProvider = ({ children }) => {
         showToast({
           type: 'info',
           title: 'Request Rejected',
-          message: data.message || 'Request rejected and moved to Rejected Orders Queue.',
+          message: data.message || 'Request rejected and moved to Rejected Requests Queue.',
         });
         await fetchDbData();
         return { success: true, data };
@@ -306,7 +306,7 @@ export const DbProvider = ({ children }) => {
         showToast({
           type: 'success',
           title: 'Resubmitted for Admin Approval',
-          message: data.message || 'Corrected order sent back to Centralized Approval Queue.',
+          message: data.message || 'Corrected request sent back to Centralized Approval Queue.',
         });
         await fetchDbData();
         return { success: true, approvalRequest: data.approvalRequest };
