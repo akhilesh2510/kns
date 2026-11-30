@@ -15,13 +15,17 @@ export const STEEL_MATERIAL_TYPES = [
   'Galvanized Plain (GP)',
   'Hot Rolled Pickled & Oiled (HRPO)',
   'GPSP (Galvanized Plain Structural)',
-  'GL (Galvalume)'
+  'GL (Galvalume)',
+  'Chequered HR Coil'
 ];
 
 export const STEEL_GRADES = [
   'IS 2062 E250BR',
   'IS 2062 E350BR',
   'IS 10578 GR 2',
+  'IS 10748 GR 1',
+  'IS 10748 GR 3',
+  'IS 3502',
   'IS 513 CR 1',
   'IS 513 CR 2',
   'CRFH',

@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../UI/Modal';
-import { generateSKU } from '../../utils/formatters';
+import { generateSKU, inferMaterialTypeFromGrade } from '../../utils/formatters';
 import { useAuth } from '../../context/AuthContext';
 import { useDb } from '../../context/DbContext';
 import { useDialog } from '../../context/DialogContext';
 import { Sparkles, QrCode, Trash2 } from 'lucide-react';
-import { STEEL_GRADES } from './ReceiveStockModal';
+import { STEEL_GRADES, STEEL_MATERIAL_TYPES } from './ReceiveStockModal';
 import { AccessRestrictedBanner } from '../UI/AccessRestrictedAlert';
 
 export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null, categories = [], rejectedOrder = null }) => {
@@ -24,6 +24,7 @@ export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null
     coilNo: '',
     size: '',
     grade: '',
+    materialType: 'Hot Rolled (HR)',
     weight: '',
     date: new Date().toISOString().slice(0, 10),
     description: '',
@@ -44,6 +45,7 @@ export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null
         coilNo: product.coilNo || `CL-${product.sku}`,
         size: product.size || '3.0mm x 1250mm x C',
         grade: product.grade || 'IS 2062 E250',
+        materialType: product.materialType || inferMaterialTypeFromGrade(product.grade, product.name) || 'Hot Rolled (HR)',
         weight: product.weight || `${product.quantity} MT`,
         date: product.date || product.lastUpdated?.slice(0, 10) || new Date().toISOString().slice(0, 10),
         description: product.description || '',
@@ -376,6 +378,21 @@ export const ProductModal = ({ isOpen, onClose, onSave, onDelete, product = null
               <option key={g} value={g} />
             ))}
           </datalist>
+        </div>
+
+        {/* Steel Quality / Material Type */}
+        <div className="input-group">
+          <label className="input-label">Steel Quality / Product Type *</label>
+          <select
+            name="materialType"
+            value={formData.materialType || 'Hot Rolled (HR)'}
+            onChange={handleChange}
+            className="input-field"
+          >
+            {STEEL_MATERIAL_TYPES.map(m => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
         </div>
 
         {/* Weight */}

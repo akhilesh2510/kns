@@ -18,6 +18,8 @@ import {
   ShieldCheck,
   Trash2,
   Edit3,
+  Scissors,
+  Layers,
 } from 'lucide-react';
 import './OrderDetailsModal.css';
 
@@ -210,7 +212,7 @@ export const OrderDetailsModal = ({
           ? [{ label: 'Grand Total', value: formatCurrency(liveOrder.totalAmount), color: 'var(--accent-text)' }]
           : []),
       ],
-      confirmText: reqType === 'INVENTORY_DELETE' ? 'Approve & Delete' : 'Approve Order',
+      confirmText: reqType === 'INVENTORY_DELETE' ? 'Approve & Delete' : reqType === 'PRODUCTION_PLAN' ? 'Approve Production Plan' : 'Approve Order',
       variant: reqType === 'INVENTORY_DELETE' ? 'danger' : 'success',
     });
 
@@ -662,6 +664,144 @@ export const OrderDetailsModal = ({
                   </div>
                 </div>
               </div>
+            </>
+          ) : reqType === 'PRODUCTION_PLAN' ? (
+            /* Dedicated PRODUCTION_PLAN view */
+            <>
+              <div className="odm-section">
+                <div className="odm-section-header">
+                  <div className="odm-section-title">
+                    <Scissors size={16} />
+                    <span>Production Plan Request Details</span>
+                  </div>
+                  <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>
+                    Approval Required
+                  </span>
+                </div>
+                <div className="odm-fields-grid">
+                  <div className="odm-field">
+                    <span className="odm-field-label">Plan / Job ID</span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace', color: 'var(--accent-text)' }}>
+                      {liveOrder.id || queueItem.referenceId}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Processing Line &amp; Machine</span>
+                    <span className="odm-field-value">
+                      {liveOrder.processingType || 'Cutting'} Line • {liveOrder.machine || 'Machine 1'}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Source Master Coil</span>
+                    <span className="odm-field-value" style={{ fontFamily: 'monospace', fontWeight: '700' }}>
+                      {liveOrder.coilNo || 'N/A'} {liveOrder.coilName ? `(${liveOrder.coilName})` : ''}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Target Steel Grade</span>
+                    <span className="odm-field-value" style={{ fontWeight: '700', color: 'var(--accent-primary)' }}>
+                      {liveOrder.grade || 'IS 2062 E250BR'}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Steel Quality / Product Type</span>
+                    <span className="odm-field-value">
+                      {liveOrder.materialType || 'Hot Rolled (HR)'}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Source Coil Specifications</span>
+                    <span className="odm-field-value">
+                      {liveOrder.thickness || '—'} × {liveOrder.width || '—'}
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Used Coil Weight (MT)</span>
+                    <span className="odm-field-value" style={{ fontWeight: '700' }}>
+                      {parseFloat(liveOrder.usedCoilWeight || liveOrder.outputWeight || 0).toFixed(3)} MT
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Planned Output Weight (MT)</span>
+                    <span className="odm-field-value" style={{ fontWeight: '800', color: 'var(--status-success-text)' }}>
+                      {parseFloat(liveOrder.outputWeight || 0).toFixed(3)} MT
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Submitted By</span>
+                    <span className="odm-field-value">
+                      {queueItem.requestedBy?.name || liveOrder.createdBy?.name || 'Purchase Role'} ({queueItem.requestedBy?.role || 'Purchase'})
+                    </span>
+                  </div>
+                  <div className="odm-field">
+                    <span className="odm-field-label">Submission Date</span>
+                    <span className="odm-field-value">{formatDateTime(queueItem.requestedAt || liveOrder.createdAt)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Sizes breakdown table */}
+              {Array.isArray(liveOrder.cutSizes) && liveOrder.cutSizes.length > 0 && (
+                <div className="odm-section">
+                  <div className="odm-section-header">
+                    <div className="odm-section-title">
+                      <Package size={16} />
+                      <span>Cut-to-Length Sizes Breakdown</span>
+                    </div>
+                  </div>
+                  <div className="table-container">
+                    <table className="custom-table" style={{ fontSize: '0.8rem' }}>
+                      <thead>
+                        <tr>
+                          <th>Cut Length (mm)</th>
+                          <th>Pieces</th>
+                          <th>Weight (MT)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {liveOrder.cutSizes.map((cs, idx) => (
+                          <tr key={idx}>
+                            <td>{cs.cutLength || cs.length} mm</td>
+                            <td>{cs.numPieces || cs.quantityPcs || 0}</td>
+                            <td>{parseFloat(cs.weight || cs.totalWeightMT || 0).toFixed(3)} MT</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {Array.isArray(liveOrder.slitSizes) && liveOrder.slitSizes.length > 0 && (
+                <div className="odm-section">
+                  <div className="odm-section-header">
+                    <div className="odm-section-title">
+                      <Package size={16} />
+                      <span>Slitting Sizes Breakdown</span>
+                    </div>
+                  </div>
+                  <div className="table-container">
+                    <table className="custom-table" style={{ fontSize: '0.8rem' }}>
+                      <thead>
+                        <tr>
+                          <th>Slit Width (mm)</th>
+                          <th>Number of Slits</th>
+                          <th>Total Weight (MT)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {liveOrder.slitSizes.map((ss, idx) => (
+                          <tr key={idx}>
+                            <td>{ss.slitWidth} mm</td>
+                            <td>{ss.numSlits || 1}</td>
+                            <td>{parseFloat(ss.totalWeight || ss.weight || 0).toFixed(3)} MT</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <>

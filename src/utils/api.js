@@ -61,6 +61,12 @@ export function getAuthHeaders(extraHeaders = {}) {
   };
 }
 
+export async function authenticatedFetch(path, options = {}) {
+  const url = path.startsWith('http') ? path : apiUrl(path);
+  const headers = getAuthHeaders(options.headers || {});
+  return fetch(url, { ...options, headers });
+}
+
 export async function safeFetchJson(url, options = {}) {
   const existingHeaders = options.headers || {};
   const requestId =

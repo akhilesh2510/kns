@@ -3,8 +3,10 @@ import { useInventory } from '../../context/InventoryContext';
 import { useOrders } from '../../context/OrderContext';
 import { useDb } from '../../context/DbContext';
 import { useDialog } from '../../context/DialogContext';
-import { formatCurrency, formatDate, cleanDim, getOrderLineItemSKU, isMasterCoil, isScrap } from '../../utils/formatters';
+import { formatCurrency, formatDate, cleanDim, getOrderLineItemSKU, isMasterCoil, isScrap, inferMaterialTypeFromGrade } from '../../utils/formatters';
 import { useAuth } from '../../context/AuthContext';
+import { authenticatedFetch } from '../../utils/api';
+import { STEEL_GRADES, STEEL_MATERIAL_TYPES } from '../Inventory/ReceiveStockModal';
 import { 
   Scissors, 
   Layers, 
@@ -27,6 +29,7 @@ import {
   AlertTriangle,
   X
 } from 'lucide-react';
+import { Modal } from '../UI/Modal';
 import { PrintProductionPlanModal } from './PrintProductionPlanModal';
 
 // Steel density = 7.85 g/cm³ (7850 kg/m³)
@@ -42,12 +45,21 @@ const calculateSingleSheetWeightMT = (tStr, wStr, lStr) => {
 export const PlanningView = () => {
   const { products, addProduct, adjustStock, deductStockForProduction, addScrapStock, addProductionStock, restoreCoilStock, addProductionLog, recordProcessedCoil } = useInventory();
   const { orders, updateOrderStatus, updateOrder } = useOrders();
-  const { showToast, submitApprovalRequest } = useDb();
-  const { currentUser, isAdmin, isWorker, isManager } = useAuth();
+  const { showToast, submitApprovalRequest, approveApprovalRequest, rejectApprovalRequest, latestDbData, triggerDbSync } = useDb();
+  const { currentUser, isAdmin, isWorker, isManager, isPurchase } = useAuth();
   const { confirm, prompt } = useDialog();
 
   // Print Production Plan Modal State (Requirement 2)
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+
+  // Target Steel Grade & Steel Quality / Product Type (Requirement 5 & 6)
+  const [targetSteelGrade, setTargetSteelGrade] = useState('IS 2062 E250BR');
+  const [targetSteelQuality, setTargetSteelQuality] = useState('Hot Rolled (HR)');
+
+  // Complete Processing Dialog State
+  const [completingJob, setCompletingJob] = useState(null);
+  const [completeProducedWeight, setCompleteProducedWeight] = useState('');
+  const [completeWastageWeight, setCompleteWastageWeight] = useState('');
 
   // Filter Master Coils with POSITIVE stock from inventory for cutting & slitting (excluding Scrap items)
   const masterCoils = products
@@ -159,6 +171,11 @@ export const PlanningView = () => {
       setMasterCoilWeightInput(selectedCoil.quantity);
       if (isSameAsMasterCoil) {
         setCustomCoilWeightInput(selectedCoil.quantity.toString());
+      }
+      if (selectedCoil.grade) {
+        setTargetSteelGrade(selectedCoil.grade);
+        const inferredQuality = selectedCoil.materialType || inferMaterialTypeFromGrade(selectedCoil.grade, selectedCoil.name);
+        setTargetSteelQuality(inferredQuality || 'Hot Rolled (HR)');
       }
     }
   }, [selectedCoilId, isSameAsMasterCoil, selectedCoil]);
@@ -749,6 +766,27 @@ export const PlanningView = () => {
     window.dispatchEvent(new Event('planning_jobs_updated'));
   }, [planningJobs]);
 
+  // Synchronize planning jobs with backend database (productionLogs)
+  useEffect(() => {
+    if (Array.isArray(latestDbData?.productionLogs) && latestDbData.productionLogs.length > 0) {
+      setPlanningJobs(prev => {
+        const dbLogs = latestDbData.productionLogs;
+        const map = new Map();
+        (prev || []).forEach(j => { if (j.id) map.set(j.id, j); });
+        dbLogs.forEach(log => {
+          if (log.id) {
+            map.set(log.id, {
+              ...map.get(log.id),
+              ...log,
+              status: log.status || (log.approvalStatus === 'Approved' ? 'Planned' : 'Pending Approval'),
+            });
+          }
+        });
+        return Array.from(map.values());
+      });
+    }
+  }, [latestDbData?.productionLogs]);
+
   useEffect(() => {
     const handleDatabaseWiped = () => {
       setPlanningJobs([]);
@@ -812,7 +850,7 @@ export const PlanningView = () => {
     };
   };
 
-  const handleAddJob = (e) => {
+  const handleAddJob = async (e) => {
     e.preventDefault();
 
     if (!isAdmin && !isManager) {
@@ -897,31 +935,9 @@ export const PlanningView = () => {
     const autoScrapMT = (fullCoilLeftoverMT > 0.0001 && fullCoilLeftoverMT < 0.2) ? fullCoilLeftoverMT : 0;
 
     const cleanCommand = productionCommandInput.trim();
-    const requiresAdminApproval = isManager && !isAdmin;
+    const isPurchaseUser = (currentUser?.role === 'Purchase' || isManager || currentUser?.role === 'Manager') && !isAdmin;
+    const requiresAdminApproval = isPurchaseUser;
     const newJobId = `JOB-PLN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-
-    // Deduct stock immediately ONLY for Admin; Purchase plans deduct stock upon Admin approval
-    let scrapAddedNow = false;
-    if (!requiresAdminApproval) {
-      if (masterProd) {
-        deductStockForProduction(masterProd.id, cleanUsedCoilWeight, newJobId, autoScrapMT);
-        setMasterCoilWeightInput(remainingWeight.toFixed(3));
-        setCustomCoilWeightInput(remainingWeight.toFixed(3));
-        if (autoScrapMT > 0 || remainingWeight < 0.2) {
-          scrapAddedNow = true;
-        }
-      } else if (autoScrapMT > 0) {
-        addScrapStock({
-          scrapMT: autoScrapMT,
-          coilNo: coilNoDisplay,
-          coilName: selectedCoil.name || 'Master Steel Coil',
-          grade: coilGrade,
-          supplier: 'Plant Scrap Yard',
-          jobId: newJobId
-        });
-        scrapAddedNow = true;
-      }
-    }
 
     const newJob = {
       id: newJobId,
@@ -931,7 +947,8 @@ export const PlanningView = () => {
       coilId: selectedCoil.id || 'CUSTOM',
       coilNo: coilNoDisplay,
       coilName: selectedCoil.name || 'Master Steel Coil',
-      grade: coilGrade,
+      grade: targetSteelGrade || coilGrade,
+      materialType: targetSteelQuality || (targetSteelGrade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
       thickness: `${coilThickness}mm`,
       width: `${coilWidth}mm`,
       cutSizes: isCutting ? cutSizeRows : [],
@@ -942,9 +959,9 @@ export const PlanningView = () => {
       outputWeight: cleanJobWeight,
       usedCoilWeight: cleanUsedCoilWeight,
       isSameAsMasterCoil: isFullCoilProcessed,
-      stockDeducted: !requiresAdminApproval,
+      stockDeducted: false,
       pendingScrapMT: autoScrapMT,
-      scrapAddedToInventory: scrapAddedNow,
+      scrapAddedToInventory: false,
       priority: priorityObj.priority,
       linkedOrder: priorityObj.orderInfo,
       linkedOrderId: selectedOrderId || null,
@@ -955,24 +972,27 @@ export const PlanningView = () => {
       createdAt: new Date().toISOString()
     };
 
-    setPlanningJobs(prev => [newJob, ...prev]);
+    let persistedJob = newJob;
+    try {
+      const res = await authenticatedFetch('/api/db/production-jobs/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job: newJob })
+      });
+      const data = await res.json();
+      if (data && data.success && data.job) {
+        persistedJob = data.job;
+      }
+    } catch (e) {
+      console.warn('Backend production job creation error:', e);
+    }
+
+    setPlanningJobs(prev => [persistedJob, ...prev.filter(j => j.id !== persistedJob.id)]);
 
     // Reset command input to a new auto-generated next reference
     setProductionCommandInput(`CMD-PLN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
 
     if (requiresAdminApproval) {
-      if (submitApprovalRequest) {
-        submitApprovalRequest({
-          requestId: `APPR-PLN-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-          requestType: 'PRODUCTION_PLAN',
-          module: 'Production Planning',
-          referenceId: newJob.id,
-          referenceModel: 'ProductionLog',
-          title: `Production Plan ${newJob.id} (${newJob.coilNo || 'Master Coil'})`,
-          description: `${newJob.type || 'Production'} Run • ${cleanUsedCoilWeight.toFixed(3)} MT${newJob.linkedCustomerName ? ` • ${newJob.linkedCustomerName}` : ''}`,
-          requestData: newJob,
-        });
-      }
       showToast({
         type: 'info',
         title: 'Plan Submitted for Admin Approval',
@@ -991,47 +1011,11 @@ export const PlanningView = () => {
       }
     }
 
-    const selectNextAvailableCoil = () => {
-      const remainingCoils = availableKCoils.filter(c => c.id !== masterProd?.id && c.coilNo !== masterProd?.coilNo);
-      if (remainingCoils.length > 0) {
-        const next = remainingCoils[0];
-        setSelectedCoilId(next.id);
-        setTypedCoilNo(next.coilNo || '');
-        setMasterCoilWeightInput(next.quantity || 25);
-        setCustomCoilWeightInput((next.quantity || 25).toString());
-      } else {
-        setSelectedCoilId('');
-        setTypedCoilNo('');
-        setMasterCoilWeightInput(0);
-        setCustomCoilWeightInput('0');
-      }
-    };
-
-    if (autoScrapMT > 0 || (remainingWeight > 0.0001 && remainingWeight < 0.2)) {
-      const scrapAddedKg = ((autoScrapMT > 0 ? autoScrapMT : remainingWeight) * 1000).toFixed(0);
-      showToast({
-        type: 'warning',
-        collection: 'products',
-        title: 'Tail-End Converted to Scrap',
-        message: `Master Coil ${newJob.coilNo} had ${scrapAddedKg} kg (< 0.2 MT) left after processing. This remaining balance has been automatically added to Scrap stock!`
-      });
-      selectNextAvailableCoil();
-    } else if (remainingWeight <= 0.0001) {
-      showToast({
-        type: 'update',
-        collection: 'products',
-        title: 'Master Coil Fully Processed',
-        message: `Job ${newJob.id} created under "${newJob.command}". Master Coil ${newJob.coilNo} (${cleanUsedCoilWeight.toFixed(3)} MT) processed & removed from active stock.`
-      });
-      selectNextAvailableCoil();
-    } else {
-      showToast({
-        type: 'update',
-        collection: 'products',
-        title: 'Production Job Created',
-        message: `Job ${newJob.id} created under "${newJob.command}". Master Coil ${newJob.coilNo} reduced by ${cleanUsedCoilWeight.toFixed(3)} MT (Remaining: ${remainingWeight.toFixed(3)} MT).`
-      });
-    }
+    showToast({
+      type: 'success',
+      title: 'Production Task Queued',
+      message: `Job ${newJob.id} created and queued in ${newJob.processingType} Line Priority Queue at rank #${persistedJob.manualRank || 1}.`
+    });
   };
 
   // DELETE PRODUCTION JOB & RESTORE MASTER COIL STOCK
@@ -1053,15 +1037,24 @@ export const PlanningView = () => {
     });
 
     if (isConfirmed) {
-      // If job was planned/in-progress (not completed) and stock was already deducted, restore deducted used weight back to master coil
-      if (jobToDelete.status !== 'Completed' && jobToDelete.coilId && jobToDelete.stockDeducted !== false) {
+      try {
+        await authenticatedFetch('/api/db/production-jobs/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jobId: jobToDelete.id })
+        });
+      } catch (err) {
+        console.warn('Failed to cancel job in backend:', err);
+      }
+
+      // If job was in-progress and stock was already deducted, restore deducted used weight back to master coil
+      if (jobToDelete.status !== 'Completed' && jobToDelete.status !== 'Stocked' && jobToDelete.coilId && jobToDelete.stockDeducted !== false) {
         const weightToRestore = parseFloat(jobToDelete.usedCoilWeight || jobToDelete.outputWeight || 0);
         const masterProd = products.find(p => p.id === jobToDelete.coilId || p.coilNo === jobToDelete.coilNo);
         if (weightToRestore > 0) {
           if (masterProd) {
             adjustStock(masterProd.id, weightToRestore);
           } else {
-            // Master coil was removed upon reaching 0 MT: restore it back to inventory
             restoreCoilStock(jobToDelete.coilId, jobToDelete.coilNo, weightToRestore, {
               coilName: jobToDelete.coilName,
               grade: jobToDelete.grade,
@@ -1074,6 +1067,7 @@ export const PlanningView = () => {
       }
 
       setPlanningJobs(prev => prev.filter(j => j.id !== jobToDelete.id));
+      if (triggerDbSync) triggerDbSync();
       showToast({
         type: 'delete',
         title: 'Plan Deleted',
@@ -1082,255 +1076,18 @@ export const PlanningView = () => {
     }
   };
 
-  // MARK TASK READY & ADD FINISHED PRODUCTS TO INVENTORY
-  const handleExecuteJob = (job) => {
-    if (!isAdmin) {
+  // 1. START PROCESSING (Available ONLY for Next Eligible Job; validates source coil stock; deducts stock ONCE; status -> In Progress)
+  const handleStartJob = async (job) => {
+    if (!isAdmin && !isWorker) {
       showToast({
         type: 'error',
         title: 'Access Restricted',
-        message: 'Only Administrators can execute production jobs and add finished products to inventory.'
+        message: 'Only authorized shop floor operators or Administrators can start production jobs.'
       });
       return;
     }
 
-    const masterProd = products.find(p => p.id === job.coilId || p.coilNo === job.coilNo);
-    const weightToProcess = parseFloat(job.outputWeight) || 5.0;
-
-    // Build finished-goods list as NEW distinct inventory items
-    const isCutting = job.processingType === 'Cutting';
-    const finishedGoods = [];
-    const timestamp = Date.now();
-
-    if (isCutting && job.cutSizes && job.cutSizes.length > 0) {
-      job.cutSizes.forEach((sizeItem, idx) => {
-        const sizeWt = parseFloat(sizeItem.weight) || 1.0;
-        const sku = `SHT-CUT-${timestamp}-${idx + 1}`;
-        finishedGoods.push({
-          sku,
-          name: `${job.grade} Cut Steel Sheets (${job.thickness} × ${sizeItem.cutLength}mm)`,
-          category: 'Sheets',
-          coilNo: `SH-${job.grade.replace(/\s+/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
-          size: `${job.thickness} x ${job.width} x ${sizeItem.cutLength}mm`,
-          grade: job.grade,
-          description: `Factory cut (${sizeItem.numPieces} pcs @ ${sizeItem.cutLength}mm) produced from Master Coil ${job.coilNo} — Job ${job.id}`,
-          quantity: sizeWt,
-          unitPrice: (masterProd?.unitPrice || 60000) + 2000,
-          costPrice: masterProd?.costPrice || 50000,
-          supplier: `Factory CTL ${job.machine || 'Machine 1'}`,
-          location: 'Sheet Rack Shed 2',
-          jobId: job.id
-        });
-      });
-    } else if (!isCutting && job.slitSizes && job.slitSizes.length > 0) {
-      job.slitSizes.forEach((slitItem, idx) => {
-        const patternWt = parseFloat(slitItem.totalWeight) || 1.0;
-        const slitParts = parseInt(slitItem.numParts) || 1;
-        const slitPieces = (parseInt(slitItem.numSlits) || 1) * slitParts;
-        const sku = `SLIT-STP-${timestamp}-${idx + 1}`;
-        finishedGoods.push({
-          sku,
-          name: `${job.grade} Slit Coil Strip (${slitItem.slitWidth}mm Width)`,
-          category: 'Slit Coils',
-          coilNo: `SL-${job.grade.replace(/\s+/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
-          size: `${job.thickness} x ${slitItem.slitWidth}mm x Continuous`,
-          grade: job.grade,
-          pieces: slitPieces,
-          description: `Factory slitting (${slitPieces} pcs [${slitItem.numSlits} slits x ${slitParts} parts] @ ${slitItem.slitWidth}mm, ${slitItem.weightPerSlit} MT/slit coil) produced from Master Coil ${job.coilNo} — Job ${job.id}`,
-          quantity: patternWt,
-          unitPrice: (masterProd?.unitPrice || 60000) + 1500,
-          costPrice: masterProd?.costPrice || 50000,
-          supplier: 'Factory Slitting Line 1',
-          location: 'Slit Storage Bay B',
-          jobId: job.id
-        });
-      });
-    } else {
-      // Fallback generic entry
-      finishedGoods.push({
-        sku: `PROD-NEW-${timestamp}`,
-        name: `${job.grade} Processed Stock`,
-        category: isCutting ? 'Sheets' : 'Slit Coils',
-        coilNo: `SL-${job.grade.replace(/\s+/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
-        size: `${job.thickness} x Continuous`,
-        grade: job.grade,
-        description: `Factory ${job.processingType} produced from Master Coil ${job.coilNo} — Job ${job.id}`,
-        quantity: weightToProcess,
-        unitPrice: (masterProd?.unitPrice || 60000) + 1500,
-        costPrice: masterProd?.costPrice || 50000,
-        supplier: `Factory ${job.processingType} Line 1`,
-        jobId: job.id
-      });
-    }
-
-    // 3. Add all finished goods to inventory (tagged with order & job)
-    const taggedFinishedGoods = finishedGoods.map(g => ({
-      ...g,
-      jobId: job.id,
-      linkedOrderId: job.linkedOrderId || '',
-      customerName: job.customerName || (currentLinkedOrder?.customerName) || ''
-    }));
-    addProductionStock(taggedFinishedGoods);
-
-    // 4. Calculate Wastage & Excess Production
-    const plannedWeightMT = parseFloat(job.outputWeight) || 0;
-    const totalProducedMT = parseFloat(taggedFinishedGoods.reduce((s, g) => s + g.quantity, 0).toFixed(3));
-    const wastageMT = Math.max(0, parseFloat((plannedWeightMT - totalProducedMT).toFixed(3)));
-    const excessProducedMT = Math.max(0, parseFloat((totalProducedMT - plannedWeightMT).toFixed(3)));
-
-    // 5. REQUIREMENT 1: If excess stock is produced against an order, all excess stock is dispatched to the same customer!
-    if (job.linkedOrderId) {
-      const targetOrder = orders.find(o => o.id === job.linkedOrderId);
-      if (targetOrder) {
-        const updatedItems = (targetOrder.items || []).map(it => {
-          const currentExcess = parseFloat(it.excessProducedMT) || 0;
-          const addedExcess = excessProducedMT > 0 ? excessProducedMT : 0;
-          const newDeliverable = parseFloat(((parseFloat(it.quantity) || 0) + currentExcess + addedExcess).toFixed(3));
-          return {
-            ...it,
-            excessProducedMT: currentExcess + addedExcess,
-            deliverableQuantity: newDeliverable,
-            producedQty: newDeliverable
-          };
-        });
-
-        updateOrder(targetOrder.id, {
-          ...targetOrder,
-          items: updatedItems,
-          status: 'Ready for Dispatch',
-          excessProductionNotice: excessProducedMT > 0 
-            ? `+${excessProducedMT} MT excess stock produced from Master Coil ${job.coilNo} auto-allocated for dispatch` 
-            : targetOrder.excessProductionNotice
-        });
-      } else {
-        updateOrderStatus(job.linkedOrderId, 'Ready for Dispatch');
-      }
-    }
-
-    // Ensure any pending full-coil tail-end scrap (< 0.2 MT) is reflected in Inventory Scrap Stock without duplicating
-    const alreadyHasJobScrap = job.scrapAddedToInventory || products.some(
-      p => isScrap(p) && (p.jobId === job.id || (p.remarks && p.remarks.includes(job.id)))
-    );
-    const usedCoilWt = parseFloat(job.usedCoilWeight) || 0;
-    const fullCoilExecutionLeftover = usedCoilWt > 0
-      ? Math.max(0, parseFloat((usedCoilWt - totalProducedMT).toFixed(3)))
-      : 0;
-    const isFullCoilRun = Boolean(
-      job.isSameAsMasterCoil ||
-      (masterProd && (parseFloat(masterProd.quantity) || 0) <= 0.0001)
-    );
-    let addedExecutionScrapMT = 0;
-    if (!alreadyHasJobScrap) {
-      const candidateScrapMT = parseFloat(job.pendingScrapMT) > 0
-        ? parseFloat(job.pendingScrapMT)
-        : (isFullCoilRun && fullCoilExecutionLeftover > 0.0001 && fullCoilExecutionLeftover < 0.2 ? fullCoilExecutionLeftover : 0);
-
-      if (candidateScrapMT > 0.0001) {
-        addScrapStock({
-          scrapMT: candidateScrapMT,
-          coilNo: job.coilNo,
-          coilName: job.coilName,
-          grade: job.grade,
-          supplier: masterProd?.supplier || 'Plant Scrap Yard',
-          jobId: job.id
-        });
-        addedExecutionScrapMT = candidateScrapMT;
-      }
-    }
-
-    const totalScrapLoggedMT = parseFloat(
-      Math.max(wastageMT, parseFloat(job.pendingScrapMT) || 0, addedExecutionScrapMT).toFixed(3)
-    );
-
-    // 6. REQUIREMENT 3 & 4: Maintain a log of daily production only for reporting purposes
-    addProductionLog({
-      id: `prod-log-${Date.now()}`,
-      jobId: job.id,
-      command: job.command || '',
-      processingType: job.processingType,
-      machine: job.machine || (job.processingType === 'Cutting' ? 'Machine 1' : 'Line 1'),
-      coilNo: job.coilNo,
-      grade: job.grade,
-      thickness: job.thickness,
-      width: job.width,
-      inputWeightMT: job.usedCoilWeight || job.outputWeight,
-      outputWeightMT: totalProducedMT,
-      scrapMT: totalScrapLoggedMT,
-      excessProducedMT,
-      yieldPercent: job.usedCoilWeight ? ((totalProducedMT / job.usedCoilWeight) * 100).toFixed(1) : '98.5',
-      linkedOrderId: job.linkedOrderId || '',
-      linkedOrder: job.linkedOrder || '',
-      customerName: job.customerName || (currentLinkedOrder?.customerName) || 'Stock Replenishment',
-      cutSizes: job.cutSizes || [],
-      slitSizes: job.slitSizes || [],
-      completedAt: new Date().toISOString(),
-      date: new Date().toISOString().split('T')[0],
-      operator: 'Factory Production Team'
-    });
-
-    // 7. REQUIREMENT 5: If master coil is fully consumed, record in fully processed coils database
-    if (job.isSameAsMasterCoil || (masterProd && (parseFloat(masterProd.quantity) || 0) <= totalProducedMT)) {
-      recordProcessedCoil({
-        id: `proc-${job.coilId || job.coilNo}-${Date.now()}`,
-        coilId: job.coilId,
-        coilNo: job.coilNo,
-        heatNumber: masterProd?.heatNumber || masterProd?.heatNo || 'HT-2026-X',
-        grade: job.grade,
-        thickness: job.thickness,
-        width: job.width,
-        initialWeightMT: (job.usedCoilWeight || job.outputWeight).toString(),
-        processedWeightMT: (job.usedCoilWeight || job.outputWeight).toString(),
-        producedWeightMT: totalProducedMT.toString(),
-        scrapMT: totalScrapLoggedMT.toString(),
-        yieldPercent: job.usedCoilWeight ? ((totalProducedMT / job.usedCoilWeight) * 100).toFixed(1) : '98.5',
-        processingType: job.processingType,
-        machine: job.machine || 'Line 1',
-        supplier: masterProd?.supplier || 'Tata Steel / SAIL',
-        inwardDate: masterProd?.date || '2026-09-20',
-        processedDate: new Date().toISOString(),
-        processedDateStr: new Date().toISOString().split('T')[0],
-        jobId: job.id,
-        linkedOrder: job.linkedOrder,
-        customerName: job.customerName || currentLinkedOrder?.customerName,
-        status: 'Fully Processed'
-      });
-    }
-
-    // 8. Mark job Completed and remove it from active Execution Sequence & Priority Queue
-    setPlanningJobs(prev => prev.map(j => j.id === job.id ? {
-      ...j,
-      status: 'Completed',
-      producedWeightMT: totalProducedMT,
-      wastageMT: totalScrapLoggedMT,
-      scrapAddedToInventory: Boolean(alreadyHasJobScrap || addedExecutionScrapMT > 0),
-      completedAt: new Date().toISOString()
-    } : j));
-
-    if (confirmingStartJobId === job.id) {
-      setConfirmingStartJobId(null);
-    }
-
-    showToast({
-      type: 'update',
-      collection: 'products',
-      title: 'Production Completed & Stock Added',
-      message: addedExecutionScrapMT > 0
-        ? `Job ${job.id} completed! Added ${totalProducedMT.toFixed(3)} MT finished stock + ${addedExecutionScrapMT.toFixed(3)} MT scrap stock to Inventory.`
-        : `Job ${job.id} completed! Added ${totalProducedMT.toFixed(3)} MT finished stock (${finishedGoods.length} products) to Inventory.`
-    });
-  };
-
-  const handleConfirmStartJob = (jobId) => {
-    if (!isAdmin) {
-      showToast({
-        type: 'error',
-        title: 'Access Restricted',
-        message: 'Only Administrators can start shop floor processing for jobs.'
-      });
-      return;
-    }
-
-    const job = planningJobs.find(j => j.id === jobId);
-    if (job && (job.status === 'Pending Approval' || job.approvalStatus === 'Pending Approval')) {
+    if (job.status === 'Pending Approval' || job.approvalStatus === 'Pending Approval') {
       showToast({
         type: 'warning',
         title: 'Approval Required',
@@ -1339,12 +1096,212 @@ export const PlanningView = () => {
       return;
     }
 
-    if (job && job.linkedOrderId) {
-      // Move linked dealer order from 'Pending' to 'Processing'
-      updateOrderStatus(job.linkedOrderId, 'Processing');
+    // Validate that source coil is available in inventory
+    const masterProd = products.find(p => p.id === job.coilId || p.coilNo === job.coilNo);
+    const availableStock = parseFloat(masterProd?.quantity || 0);
+    const requiredWeight = parseFloat(job.usedCoilWeight || job.outputWeight || 0);
+
+    if (!masterProd || availableStock <= 0) {
+      showToast({
+        type: 'error',
+        title: 'Source Coil Unavailable',
+        message: `Source coil ${job.coilNo || job.coilId} has 0 stock in inventory.`
+      });
+      return;
     }
-    setPlanningJobs(prev => prev.map(j => j.id === jobId ? { ...j, status: 'In Progress' } : j));
-    setConfirmingStartJobId(null);
+
+    const isConfirmed = await confirm({
+      title: 'Start Line Processing',
+      message: `Start processing Job ${job.id} on ${job.processingType === 'Cutting' ? `CTL ${job.machine || 'Machine 1'}` : 'Slitting Line 1'}? This will deduct ${requiredWeight.toFixed(3)} MT from Master Coil ${job.coilNo}.`,
+      confirmText: 'Start Processing',
+      variant: 'primary'
+    });
+
+    if (!isConfirmed) return;
+
+    try {
+      const res = await authenticatedFetch('/api/db/production-jobs/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: job.id })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        showToast({
+          type: 'error',
+          title: 'Start Failed',
+          message: data.message || 'Failed to start processing.'
+        });
+        return;
+      }
+
+      // Deduct stock in local state & trigger sync
+      if (!job.stockDeducted && masterProd) {
+        deductStockForProduction(masterProd.id, requiredWeight, job.id, job.pendingScrapMT || 0);
+      }
+      if (triggerDbSync) triggerDbSync();
+
+      // If linked to dealer order, mark Processing
+      if (job.linkedOrderId) {
+        updateOrderStatus(job.linkedOrderId, 'Processing');
+      }
+
+      setPlanningJobs(prev => prev.map(j => j.id === job.id ? {
+        ...j,
+        status: 'In Progress',
+        stockDeducted: true,
+        startedAt: new Date().toISOString()
+      } : j));
+
+      setConfirmingStartJobId(null);
+
+      showToast({
+        type: 'success',
+        title: 'Processing Started',
+        message: `Job ${job.id} is now Under Execution! Master Coil ${job.coilNo} deducted by ${requiredWeight.toFixed(3)} MT.`
+      });
+    } catch (err) {
+      console.error('Error starting job:', err);
+      showToast({
+        type: 'error',
+        title: 'Error',
+        message: `Failed to start job: ${err.message}`
+      });
+    }
+  };
+
+  // 2. COMPLETE PROCESSING (Opens modal to record actual produced MT and scrap/wastage MT; status -> Completed)
+  const handleOpenCompleteModal = (job) => {
+    setCompletingJob(job);
+    setCompleteProducedWeight((job.outputWeight || 0).toString());
+    setCompleteWastageWeight((job.pendingScrapMT || 0).toString());
+  };
+
+  const handleConfirmComplete = async () => {
+    if (!completingJob) return;
+    const prodWt = parseFloat(completeProducedWeight) || completingJob.outputWeight || 0;
+    const wastWt = parseFloat(completeWastageWeight) || 0;
+
+    try {
+      const res = await authenticatedFetch('/api/db/production-jobs/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: completingJob.id,
+          producedWeightMT: prodWt,
+          wastageMT: wastWt
+        })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        showToast({
+          type: 'error',
+          title: 'Completion Failed',
+          message: data.message || 'Failed to record completion.'
+        });
+        return;
+      }
+
+      setPlanningJobs(prev => prev.map(j => j.id === completingJob.id ? {
+        ...j,
+        status: 'Completed',
+        producedWeightMT: prodWt,
+        wastageMT: wastWt,
+        completedAt: new Date().toISOString()
+      } : j));
+
+      showToast({
+        type: 'success',
+        title: 'Processing Completed',
+        message: `Job ${completingJob.id} completed! Output: ${prodWt.toFixed(3)} MT. Ready to Add to Stock.`
+      });
+      setCompletingJob(null);
+    } catch (err) {
+      console.error('Error completing job:', err);
+      showToast({
+        type: 'error',
+        title: 'Error',
+        message: `Failed to complete processing: ${err.message}`
+      });
+    }
+  };
+
+  // 3. ADD TO STOCK (Adds produced output and scrap to Inventory once; status -> Stocked)
+  const handleAddToStock = async (job) => {
+    if (!isAdmin) {
+      showToast({
+        type: 'error',
+        title: 'Access Restricted',
+        message: 'Only Administrators can finalize production stock into Inventory.'
+      });
+      return;
+    }
+
+    if (job.stockAdded) {
+      showToast({
+        type: 'info',
+        title: 'Already Stocked',
+        message: `Finished stock for job ${job.id} has already been added to Inventory.`
+      });
+      return;
+    }
+
+    try {
+      const res = await authenticatedFetch('/api/db/production-jobs/add-to-stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobId: job.id,
+          location: 'D-34/1'
+        })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        showToast({
+          type: 'error',
+          title: 'Stock Entry Failed',
+          message: data.message || 'Failed to add stock.'
+        });
+        return;
+      }
+
+      if (triggerDbSync) triggerDbSync();
+
+      // If linked order, mark Ready for Dispatch
+      if (job.linkedOrderId) {
+        updateOrderStatus(job.linkedOrderId, 'Ready for Dispatch');
+      }
+
+      setPlanningJobs(prev => prev.map(j => j.id === job.id ? {
+        ...j,
+        status: 'Stocked',
+        stockAdded: true,
+        stockedAt: new Date().toISOString()
+      } : j));
+
+      showToast({
+        type: 'success',
+        title: 'Added to Stock',
+        message: `Job ${job.id} output stock (${job.producedWeightMT || job.outputWeight} MT) & scrap successfully added to Inventory!`
+      });
+    } catch (err) {
+      console.error('Error adding stock:', err);
+      showToast({
+        type: 'error',
+        title: 'Error',
+        message: `Failed to add stock: ${err.message}`
+      });
+    }
+  };
+
+  // Legacy execute fallback
+  const handleExecuteJob = (job) => {
+    handleAddToStock(job);
+  };
+
+  const handleConfirmStartJob = (jobId) => {
+    const job = planningJobs.find(j => j.id === jobId);
+    if (job) handleStartJob(job);
   };
 
   const handleApprovePlan = async (jobId) => {
@@ -1352,83 +1309,50 @@ export const PlanningView = () => {
     const targetJob = planningJobs.find(j => j.id === jobId);
     if (!targetJob) return;
 
-    const allocWt = parseFloat(targetJob.usedCoilWeight || targetJob.outputWeight || 0);
-    const scrapAmt = parseFloat(targetJob.pendingScrapMT || 0);
-    const masterProd = products.find(p => p.id === targetJob.coilId || p.coilNo === targetJob.coilNo);
-
-    if (targetJob.stockDeducted === false && targetJob.coilId && allocWt > 0) {
-      const availableQty = masterProd ? parseFloat(masterProd.quantity) : 0;
-      if (!masterProd || allocWt > availableQty + 0.0001) {
-        showToast({
-          type: 'error',
-          title: 'Insufficient Coil Stock',
-          message: `Cannot approve ${jobId}: Coil ${targetJob.coilNo} only has ${availableQty.toFixed(3)} MT available (${allocWt.toFixed(3)} MT required).`
-        });
-        return;
-      }
-    }
-
-    const detailsList = [
-      { label: 'Job ID', value: jobId, highlight: true },
-      { label: 'Directive / Command', value: targetJob.command || 'Standard Processing' },
-      { label: 'Processing Line', value: `${targetJob.processingType || 'CTL'} (${targetJob.machine || 'Machine 1'})` },
-      { label: 'Input Master Coil', value: targetJob.coilNo || 'N/A', color: 'var(--cta-text)' },
-      { label: 'Allocated Weight', value: targetJob.usedCoilWeight ? `${parseFloat(targetJob.usedCoilWeight).toFixed(3)} MT` : 'N/A' },
-      ...(scrapAmt > 0 ? [{ label: 'Auto Scrap Balance', value: `${scrapAmt.toFixed(3)} MT (${(scrapAmt * 1000).toFixed(0)} kg)` }] : []),
-      { label: 'Planned By', value: targetJob.createdBy?.name ? `${targetJob.createdBy.name} (${targetJob.createdBy.role})` : 'Purchase' }
-    ];
-
     const confirmed = await confirm({
       title: 'Approve Production Plan',
-      message: 'Review production plan parameters before approving for shop-floor processing:',
-      details: detailsList,
-      confirmText: 'Approve Production Plan',
+      message: `Approve production plan ${jobId} (${targetJob.coilNo})? On approval, it will enter the Priority Queue.`,
+      confirmText: 'Approve Plan',
       variant: 'success'
     });
     if (!confirmed) return;
 
-    // Deduct coil stock & add tail-end scrap upon Admin approval if deferred
-    let scrapAddedOnApproval = Boolean(targetJob.scrapAddedToInventory);
-    if (targetJob.stockDeducted === false && allocWt > 0) {
-      if (masterProd) {
-        deductStockForProduction(masterProd.id, allocWt, targetJob.id, scrapAmt);
-        scrapAddedOnApproval = true;
-      } else if (scrapAmt > 0) {
-        addScrapStock({
-          scrapMT: scrapAmt,
-          coilNo: targetJob.coilNo,
-          coilName: targetJob.coilName,
-          grade: targetJob.grade,
-          supplier: 'Plant Scrap Yard',
-          jobId: targetJob.id
+    try {
+      // Find approval request in DbContext if present
+      const approvalItem = latestDbData?.approvalQueue?.find(a => a.referenceId === jobId || a.requestId === targetJob.approvalRequestId);
+      if (approvalItem) {
+        await approveApprovalRequest(approvalItem.requestId, 'Approved by Admin');
+      } else {
+        await authenticatedFetch('/api/db/production-jobs/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            job: {
+              ...targetJob,
+              status: 'Planned',
+              approvalStatus: 'Approved'
+            }
+          })
         });
-        scrapAddedOnApproval = true;
       }
-    }
-
-    if (targetJob.linkedOrderId) {
-      const linkedOrd = orders.find(o => o.id === targetJob.linkedOrderId);
-      if (linkedOrd) {
-        linkedOrd.sentToProduction = true;
-      }
+    } catch (e) {
+      console.warn('Failed to approve plan via API:', e);
     }
 
     setPlanningJobs(prev => prev.map(j => j.id === jobId ? {
       ...j,
       status: 'Planned',
       approvalStatus: 'Approved',
-      stockDeducted: true,
-      scrapAddedToInventory: scrapAddedOnApproval,
       approvedAt: new Date().toISOString(),
-      approvedBy: { name: currentUser.name, role: currentUser.role }
+      approvedBy: { name: currentUser?.name || 'Admin', role: currentUser?.role || 'Admin' }
     } : j));
 
+    if (triggerDbSync) triggerDbSync();
+
     showToast({
-      type: 'update',
+      type: 'success',
       title: 'Production Plan Approved',
-      message: scrapAmt > 0
-        ? `Production plan ${jobId} approved by Admin. Coil stock deducted & ${(scrapAmt * 1000).toFixed(0)} kg balance added to Scrap stock.`
-        : `Production plan ${jobId} approved by Admin and moved to active queue.`
+      message: `Production plan ${jobId} approved by Admin and released into the Priority Queue.`
     });
   };
 
@@ -1443,37 +1367,38 @@ export const PlanningView = () => {
         { label: 'Command', value: targetJob?.command || 'N/A' },
         { label: 'Coil No', value: targetJob?.coilNo || 'N/A' }
       ],
-      defaultValue: 'Parameters not approved',
+      defaultValue: 'Parameters need revision',
       placeholder: 'Enter rejection reason...',
       confirmText: 'Reject Plan',
       variant: 'danger'
     });
-    if (reason) {
-      const jobToDelete = planningJobs.find(j => j.id === jobId);
-      if (jobToDelete && jobToDelete.coilId && jobToDelete.stockDeducted !== false) {
-        const weightToRestore = parseFloat(jobToDelete.usedCoilWeight || jobToDelete.outputWeight || 0);
-        const masterProd = products.find(p => p.id === jobToDelete.coilId || p.coilNo === jobToDelete.coilNo);
-        if (weightToRestore > 0) {
-          if (masterProd) {
-            adjustStock(masterProd.id, weightToRestore);
-          } else {
-            restoreCoilStock(jobToDelete.coilId, jobToDelete.coilNo, weightToRestore, {
-              coilName: jobToDelete.coilName,
-              grade: jobToDelete.grade,
-              thickness: jobToDelete.thickness,
-              width: jobToDelete.width,
-              reason: `Rejected Job ${jobToDelete.id} restored coil stock`
-            });
-          }
-        }
+    if (!reason) return;
+
+    try {
+      const approvalItem = latestDbData?.approvalQueue?.find(a => a.referenceId === jobId || a.requestId === targetJob?.approvalRequestId);
+      if (approvalItem) {
+        await rejectApprovalRequest(approvalItem.requestId, reason);
       }
-      setPlanningJobs(prev => prev.filter(j => j.id !== jobId));
-      showToast({
-        type: 'delete',
-        title: 'Plan Rejected',
-        message: `Production plan ${jobId} rejected and removed.`
-      });
+    } catch (e) {
+      console.warn('Failed to reject plan via API:', e);
     }
+
+    setPlanningJobs(prev => prev.map(j => j.id === jobId ? {
+      ...j,
+      status: 'Rejected',
+      approvalStatus: 'Rejected',
+      rejectionRemarks: reason,
+      rejectedAt: new Date().toISOString(),
+      rejectedBy: { name: currentUser?.name || 'Admin', role: currentUser?.role || 'Admin' }
+    } : j));
+
+    if (triggerDbSync) triggerDbSync();
+
+    showToast({
+      type: 'delete',
+      title: 'Plan Rejected',
+      message: `Production plan ${jobId} rejected with remark: "${reason}". Moved to Rejected Requests.`
+    });
   };
 
   // DETERMINISTIC PRIORITY RANKING HELPERS (Only Approved Jobs)
@@ -1482,8 +1407,11 @@ export const PlanningView = () => {
       j.processingType === type && 
       j.status !== 'In Progress' && 
       j.status !== 'Completed' &&
+      j.status !== 'Stocked' &&
       j.status !== 'Pending Approval' &&
-      j.approvalStatus !== 'Pending Approval'
+      j.approvalStatus !== 'Pending Approval' &&
+      j.status !== 'Rejected' &&
+      j.status !== 'Cancelled'
     );
     return [...lineJobs].sort((a, b) => {
       const rA = a.manualRank !== undefined ? a.manualRank : 999;
@@ -1525,6 +1453,19 @@ export const PlanningView = () => {
       }
       return j;
     }));
+
+    try {
+      authenticatedFetch('/api/db/production-jobs/rank', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          line: lineViewTab,
+          rankedJobIds: sortedLineJobs.map(j => j.id)
+        })
+      });
+    } catch (err) {
+      console.warn('Failed to persist rank to backend:', err);
+    }
   };
 
   const handleSelectRank = (jobToMove, newRank) => {
@@ -1558,6 +1499,19 @@ export const PlanningView = () => {
       }
       return j;
     }));
+
+    try {
+      authenticatedFetch('/api/db/production-jobs/rank', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          line: lineViewTab,
+          rankedJobIds: sortedLineJobs.map(j => j.id)
+        })
+      });
+    } catch (err) {
+      console.warn('Failed to persist rank to backend:', err);
+    }
   };
 
   return (
@@ -2403,6 +2357,53 @@ export const PlanningView = () => {
               );
             })()}
 
+            {/* Target Steel Grade and Target Steel Quality Selectors (Requirement 5 & 6) */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.75rem' }}>
+              <div className="input-group" style={{ marginBottom: 0 }}>
+                <label className="input-label" style={{ fontSize: '0.74rem', color: 'var(--accent-primary)', fontWeight: '800' }}>
+                  Target Steel Grade *
+                </label>
+                <select
+                  value={targetSteelGrade}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTargetSteelGrade(val);
+                    if (val === 'IS 3502') {
+                      setTargetSteelQuality('Chequered HR Coil');
+                    }
+                  }}
+                  className="input-field"
+                  style={{ fontWeight: '700', fontSize: '0.85rem' }}
+                >
+                  {STEEL_GRADES.map(g => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="input-group" style={{ marginBottom: 0 }}>
+                <label className="input-label" style={{ fontSize: '0.74rem', color: 'var(--accent-secondary)', fontWeight: '800' }}>
+                  Target Steel Quality / Product Type *
+                </label>
+                <select
+                  value={targetSteelQuality}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTargetSteelQuality(val);
+                    if (val === 'Chequered HR Coil' && targetSteelGrade !== 'IS 3502') {
+                      setTargetSteelGrade('IS 3502');
+                    }
+                  }}
+                  className="input-field"
+                  style={{ fontWeight: '700', fontSize: '0.85rem' }}
+                >
+                  {STEEL_MATERIAL_TYPES.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             {/* COIL WEIGHT OPTION & SAME AS MASTER COIL CHECKBOX */}
             <div style={{
               padding: '0.75rem 0.85rem',
@@ -3236,12 +3237,25 @@ export const PlanningView = () => {
 
           {/* 3. LIVE EXECUTION SEQUENCE TRACKER (STACKED DIRECTLY BELOW PRIORITY QUEUE) */}
           {(() => {
+            const sortedQueuedJobs = getSortedQueuedJobs(lineViewTab);
+            const nextEligibleJob = sortedQueuedJobs[0];
             const lineExecutionJobs = planningJobs.filter(j => 
               j.processingType === lineViewTab && 
-              j.status !== 'Completed' &&
               j.status !== 'Pending Approval' &&
-              j.approvalStatus !== 'Pending Approval'
-            );
+              j.approvalStatus !== 'Pending Approval' &&
+              j.status !== 'Rejected' &&
+              j.status !== 'Cancelled'
+            ).sort((a, b) => {
+              const statusOrder = { 'In Progress': 1, 'Planned': 2, 'Completed': 3, 'Stocked': 4 };
+              const sA = statusOrder[a.status] || 99;
+              const sB = statusOrder[b.status] || 99;
+              if (sA !== sB) return sA - sB;
+              if (a.status === 'Planned') {
+                return (a.manualRank || 999) - (b.manualRank || 999);
+              }
+              return new Date(b.completedAt || b.createdAt || 0) - new Date(a.completedAt || a.createdAt || 0);
+            });
+
             return (
               <div className="glass-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -3281,8 +3295,11 @@ export const PlanningView = () => {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                     {lineExecutionJobs.map((job, idx) => {
-                      const isDone = job.status === 'Completed';
-                      const isInProgress = job.status === 'In Progress';
+                      const isStocked = job.status === 'Stocked' || job.stockAdded === true;
+                      const isCompleted = (job.status === 'Completed' || job.status === 'COMPLETED') && !isStocked;
+                      const isInProgress = job.status === 'In Progress' || job.status === 'IN_PROGRESS';
+                      const isPlanned = job.status === 'Planned' || job.status === 'PLANNED';
+                      const isNextEligible = isPlanned && (nextEligibleJob?.id === job.id);
 
                       return (
                         <div 
@@ -3290,17 +3307,21 @@ export const PlanningView = () => {
                           style={{
                             padding: '0.9rem',
                             borderRadius: 'var(--radius-md)',
-                            backgroundColor: isDone 
+                            backgroundColor: isStocked
                               ? 'var(--status-success-bg)' 
-                              : isInProgress 
-                                ? 'var(--cta-bg)' 
-                                : 'var(--bg-subtle)',
-                            border: `1.5px solid ${
-                              isDone 
-                                ? 'var(--status-success-border)' 
+                              : isCompleted
+                                ? 'rgba(59, 130, 246, 0.08)'
                                 : isInProgress 
-                                  ? 'var(--cta-primary)' 
-                                  : 'var(--bg-subtle-border)'
+                                  ? 'var(--cta-bg)' 
+                                  : 'var(--bg-subtle)',
+                            border: `1.5px solid ${
+                              isStocked 
+                                ? 'var(--status-success-border)' 
+                                : isCompleted
+                                  ? 'rgba(59, 130, 246, 0.4)'
+                                  : isInProgress 
+                                    ? 'var(--cta-primary)' 
+                                    : 'var(--bg-subtle-border)'
                             }`,
                             boxShadow: isInProgress ? '0 0 15px var(--cta-glow)' : 'none',
                             display: 'flex',
@@ -3315,19 +3336,31 @@ export const PlanningView = () => {
                               fontWeight: '800',
                               padding: '0.2rem 0.55rem',
                               borderRadius: 'var(--radius-sm)',
-                              background: isDone 
+                              background: isStocked 
                                 ? 'var(--brand-green)' 
-                                : isInProgress 
-                                  ? 'var(--cta-primary)' 
-                                  : 'var(--accent-primary)',
-                              color: isDone ? '#ffffff' : 'var(--btn-primary-text)',
+                                : isCompleted
+                                  ? '#3b82f6'
+                                  : isInProgress 
+                                    ? 'var(--cta-primary)' 
+                                    : isNextEligible
+                                      ? 'var(--accent-primary)'
+                                      : 'var(--text-muted)',
+                              color: isStocked || isCompleted ? '#ffffff' : 'var(--btn-primary-text)',
                               boxShadow: 'var(--shadow-sm)',
                               display: 'flex',
                               alignItems: 'center',
                               gap: '0.3rem'
                             }}>
                               {isInProgress && <Activity size={12} className="spin-slow" />}
-                              {isDone ? 'COMPLETED' : isInProgress ? 'UNDER EXECUTION' : `EXECUTION STEP #${idx + 1}`}
+                              {isStocked 
+                                ? 'COMPLETED & STOCKED' 
+                                : isCompleted 
+                                  ? 'COMPLETED (AWAITING STOCK)' 
+                                  : isInProgress 
+                                    ? 'UNDER EXECUTION' 
+                                    : isNextEligible 
+                                      ? 'NEXT ELIGIBLE JOB (#1)' 
+                                      : `QUEUED STEP #${idx + 1}`}
                             </span>
 
                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
@@ -3338,7 +3371,7 @@ export const PlanningView = () => {
                           {/* Task Summary */}
                           <div>
                             <div style={{ fontSize: '0.85rem', fontWeight: '800', color: 'var(--text-primary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <span>{job.coilNo} ({job.outputWeight.toFixed(3)} MT)</span>
+                              <span>{job.coilNo} ({(job.outputWeight || 0).toFixed(3)} MT)</span>
                               {job.command && (
                                 <span className="badge badge-warning" style={{ fontSize: '0.66rem', padding: '0.15rem 0.45rem', fontFamily: 'monospace', fontWeight: '800' }}>
                                   📜 Cmd: {job.command}
@@ -3346,19 +3379,19 @@ export const PlanningView = () => {
                               )}
                             </div>
                             <div style={{ fontSize: '0.76rem', color: 'var(--accent-secondary)', marginTop: '0.1rem' }}>
-                              {job.grade} • {job.processingType === 'Cutting' ? 'Sheet Cuts' : 'Slit Coils'}
+                              {job.grade} • {job.materialType || 'Steel'} • {job.processingType === 'Cutting' ? 'Sheet Cuts' : 'Slit Coils'}
                             </div>
                           </div>
 
-                          {/* Action Execution Button */}
-                          {isDone ? (
+                          {/* Action Execution Buttons for the 3 States */}
+                          {isStocked ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', paddingTop: '0.2rem' }}>
                               <div style={{ fontSize: '0.78rem', color: 'var(--status-success-text)', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                                <CheckCircle2 size={16} /> Task Completed &amp; Stock Added
+                                <CheckCircle2 size={16} /> Output Stock Added to Inventory
                               </div>
                               {job.wastageMT !== undefined && job.wastageMT > 0 && (
                                 <div style={{ fontSize: '0.73rem', color: 'var(--cta-text)', fontWeight: '800', backgroundColor: 'var(--cta-bg)', padding: '0.3rem 0.5rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--cta-border)' }}>
-                                  ♻️ Scrap/Wastage: {job.wastageMT.toFixed(3)} MT (Planned {job.outputWeight.toFixed(3)} - Produced {(job.producedWeightMT || 0).toFixed(3)} MT)
+                                  ♻️ Scrap/Wastage: {job.wastageMT.toFixed(3)} MT logged to Scrap Stock
                                 </div>
                               )}
                               {isAdmin && (
@@ -3381,178 +3414,65 @@ export const PlanningView = () => {
                                 </button>
                               )}
                             </div>
-                          ) : isInProgress ? (
+                          ) : isCompleted ? (
+                            /* State 3: Completed -> Action: Add to Stock */
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                              <div style={{ fontSize: '0.75rem', color: '#3b82f6', fontWeight: '700' }}>
+                                ✅ Processing Finished: {(job.producedWeightMT || job.outputWeight || 0).toFixed(3)} MT Output
+                                {job.wastageMT > 0 ? ` • ${job.wastageMT.toFixed(3)} MT Wastage` : ''}
+                              </div>
                               {isAdmin ? (
-                                <>
-                                  <button
-                                    onClick={() => handleExecuteJob(job)}
-                                    className="btn btn-success"
-                                    title="Click when processing completes to add finished items to inventory"
-                                    style={{
-                                      padding: '0.45rem 0.75rem',
-                                      fontSize: '0.78rem',
-                                      fontWeight: '800',
-                                      marginTop: '0.1rem',
-                                      width: '100%',
-                                      justifyContent: 'center'
-                                    }}
-                                  >
-                                    <CheckCircle2 size={15} />
-                                    <span>Mark Task Ready &amp; Add Stock</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteJob(job)}
-                                    className="btn btn-outline"
-                                    style={{
-                                      padding: '0.3rem 0.5rem',
-                                      fontSize: '0.72rem',
-                                      fontWeight: '800',
-                                      borderColor: 'var(--status-danger-border)',
-                                      color: 'var(--status-danger-text)',
-                                      gap: '0.3rem',
-                                      justifyContent: 'center'
-                                    }}
-                                  >
-                                    <Trash2 size={12} />
-                                    <span>Cancel &amp; Delete Plan</span>
-                                  </button>
-                                </>
+                                <button
+                                  onClick={() => handleAddToStock(job)}
+                                  className="btn btn-success"
+                                  title="Add produced output and scrap items to active Inventory stock"
+                                  style={{
+                                    padding: '0.45rem 0.75rem',
+                                    fontSize: '0.78rem',
+                                    fontWeight: '800',
+                                    marginTop: '0.1rem',
+                                    width: '100%',
+                                    justifyContent: 'center',
+                                    gap: '0.35rem'
+                                  }}
+                                >
+                                  <Box size={15} />
+                                  <span>Add to Stock</span>
+                                </button>
                               ) : (
-                                <div style={{
-                                  padding: '0.45rem 0.75rem',
-                                  fontSize: '0.78rem',
-                                  fontWeight: '800',
-                                  backgroundColor: 'var(--cta-bg)',
-                                  border: '1px solid var(--cta-border)',
-                                  borderRadius: 'var(--radius-sm)',
-                                  color: 'var(--cta-text)',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: '0.4rem'
-                                }}>
-                                  <Activity size={14} className="spin-slow" />
-                                  <span>Active Line Processing (Admin Finalization)</span>
+                                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                  Admin authorization required to add stock to inventory.
                                 </div>
                               )}
                             </div>
-                          ) : isAdmin && (job.status === 'Pending Approval' || job.approvalStatus === 'Pending Approval') ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.1rem' }}>
-                              <div style={{ fontSize: '0.74rem', color: 'var(--cta-text)', fontWeight: '800', textAlign: 'center' }}>
-                                ⏳ Plan Created by Purchase — Pending Approval
-                              </div>
-                              <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleApprovePlan(job.id)}
-                                  className="btn btn-success"
-                                  style={{
-                                    flex: 1,
-                                    padding: '0.4rem 0.6rem',
-                                    fontSize: '0.75rem',
-                                    fontWeight: '800',
-                                    justifyContent: 'center',
-                                    gap: '0.3rem'
-                                  }}
-                                  title="Approve production plan for shop floor execution"
-                                >
-                                  <CheckCircle2 size={14} />
-                                  <span>Approve Plan</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRejectPlan(job.id)}
-                                  className="btn btn-outline"
-                                  style={{
-                                    flex: 1,
-                                    padding: '0.4rem 0.6rem',
-                                    fontSize: '0.75rem',
-                                    fontWeight: '800',
-                                    borderColor: 'var(--status-danger-border)',
-                                    color: 'var(--status-danger-text)',
-                                    justifyContent: 'center',
-                                    gap: '0.3rem'
-                                  }}
-                                  title="Reject and discard plan"
-                                >
-                                  <Trash2 size={13} />
-                                  <span>Reject</span>
-                                </button>
-                              </div>
+                          ) : isInProgress ? (
+                            /* State 2: In Progress -> Action: Complete Processing */
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                              <button
+                                onClick={() => handleOpenCompleteModal(job)}
+                                className="btn btn-primary"
+                                title="Click when shop floor line processing finishes to record output & scrap"
+                                style={{
+                                  padding: '0.45rem 0.75rem',
+                                  fontSize: '0.78rem',
+                                  fontWeight: '800',
+                                  marginTop: '0.1rem',
+                                  width: '100%',
+                                  justifyContent: 'center',
+                                  gap: '0.35rem'
+                                }}
+                              >
+                                <CheckCircle2 size={15} />
+                                <span>Complete Processing</span>
+                              </button>
                             </div>
-                          ) : !isAdmin ? (
-                            <div style={{
-                              padding: '0.45rem 0.75rem',
-                              fontSize: '0.78rem',
-                              fontWeight: '700',
-                              backgroundColor: 'var(--bg-subtle)',
-                              border: '1px solid var(--bg-subtle-border)',
-                              borderRadius: 'var(--radius-sm)',
-                              color: 'var(--accent-text)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.4rem'
-                            }}>
-                              <Clock size={14} />
-                              <span>{job.status === 'Pending Approval' || job.approvalStatus === 'Pending Approval' ? 'Pending Admin Approval' : 'Scheduled in Queue (Admin Starts Line)'}</span>
-                            </div>
-                          ) : confirmingStartJobId === job.id ? (
-                            <div style={{
-                              padding: '0.65rem',
-                              borderRadius: 'var(--radius-md)',
-                              backgroundColor: 'var(--cta-bg)',
-                              border: '1px solid var(--cta-border)',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: '0.5rem',
-                              marginTop: '0.1rem'
-                            }}>
-                              <div style={{ fontSize: '0.78rem', fontWeight: '800', color: 'var(--cta-text)', textAlign: 'center' }}>
-                                ⚡ Start execution for Job {job.id}?
-                              </div>
-
-                              <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleConfirmStartJob(job.id)}
-                                  className="btn btn-success"
-                                  style={{
-                                    flex: 1,
-                                    padding: '0.38rem 0.5rem',
-                                    fontSize: '0.75rem',
-                                    fontWeight: '800',
-                                    justifyContent: 'center'
-                                  }}
-                                >
-                                  Yes, Start
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmingStartJobId(null)}
-                                  className="btn btn-outline"
-                                  style={{
-                                    flex: 1,
-                                    padding: '0.38rem 0.5rem',
-                                    fontSize: '0.75rem',
-                                    fontWeight: '800',
-                                    borderColor: 'var(--status-danger-border)',
-                                    color: 'var(--status-danger-text)',
-                                    justifyContent: 'center'
-                                  }}
-                                >
-                                  No, Cancel
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
+                          ) : isNextEligible ? (
+                            /* State 1: Next Eligible Planned Job -> Action: Start Processing */
                             <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.1rem' }}>
                               <button
-                                onClick={() => setConfirmingStartJobId(job.id)}
+                                onClick={() => handleStartJob(job)}
                                 className="btn btn-cta"
+                                title="Start processing next eligible job and deduct source coil stock"
                                 style={{
                                   flex: 2,
                                   padding: '0.45rem 0.75rem',
@@ -3566,25 +3486,53 @@ export const PlanningView = () => {
                                 <span>Start Processing</span>
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteJob(job)}
-                                className="btn btn-outline"
-                                title="Delete Plan"
-                                style={{
-                                  flex: 1,
-                                  padding: '0.45rem 0.5rem',
-                                  fontSize: '0.72rem',
-                                  fontWeight: '800',
-                                  borderColor: 'var(--status-danger-border)',
-                                  color: 'var(--status-danger-text)',
-                                  justifyContent: 'center',
-                                  gap: '0.25rem'
-                                }}
-                              >
-                                <Trash2 size={13} />
-                                <span>Delete</span>
-                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteJob(job)}
+                                  className="btn btn-outline"
+                                  title="Delete Plan"
+                                  style={{
+                                    flex: 1,
+                                    padding: '0.45rem 0.5rem',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '800',
+                                    borderColor: 'var(--status-danger-border)',
+                                    color: 'var(--status-danger-text)',
+                                    justifyContent: 'center',
+                                    gap: '0.25rem'
+                                  }}
+                                >
+                                  <Trash2 size={13} />
+                                  <span>Delete</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            /* Queued planned job behind top eligible job */
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.1rem' }}>
+                              <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', fontWeight: '700' }}>
+                                ⏳ Queued behind Job #{nextEligibleJob?.id || 'active job'}
+                              </span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteJob(job)}
+                                  className="btn btn-outline"
+                                  title="Delete Plan"
+                                  style={{
+                                    padding: '0.25rem 0.5rem',
+                                    fontSize: '0.7rem',
+                                    fontWeight: '700',
+                                    borderColor: 'var(--status-danger-border)',
+                                    color: 'var(--status-danger-text)',
+                                    gap: '0.2rem'
+                                  }}
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Remove</span>
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -3597,6 +3545,83 @@ export const PlanningView = () => {
           })()}
         </div>
       </div>
+
+      {/* Complete Processing Modal */}
+      {completingJob && (
+        <Modal
+          isOpen={Boolean(completingJob)}
+          onClose={() => setCompletingJob(null)}
+          title={`Complete Processing — Job ${completingJob.id}`}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', padding: '0.5rem 0' }}>
+            <div style={{
+              padding: '0.75rem 1rem',
+              borderRadius: 'var(--radius-sm)',
+              backgroundColor: 'var(--bg-subtle)',
+              border: '1px solid var(--bg-subtle-border)',
+              fontSize: '0.82rem',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, 1fr)',
+              gap: '0.4rem'
+            }}>
+              <div><strong>Source Coil:</strong> {completingJob.coilNo}</div>
+              <div><strong>Grade:</strong> {completingJob.grade}</div>
+              <div><strong>Allocated Weight:</strong> {parseFloat(completingJob.usedCoilWeight || completingJob.outputWeight || 0).toFixed(3)} MT</div>
+              <div><strong>Line:</strong> {completingJob.processingType === 'Cutting' ? 'Cutting Line' : 'Slitting Line'}</div>
+            </div>
+
+            <div className="input-group">
+              <label className="input-label" style={{ fontWeight: '800', color: 'var(--accent-primary)' }}>
+                Actual Produced Output Weight (MT) *
+              </label>
+              <input
+                type="number"
+                step="0.001"
+                min="0.001"
+                className="input-field"
+                value={completeProducedWeight}
+                onChange={(e) => setCompleteProducedWeight(e.target.value)}
+                placeholder="e.g. 24.850"
+                required
+              />
+            </div>
+
+            <div className="input-group">
+              <label className="input-label" style={{ fontWeight: '800', color: 'var(--cta-text)' }}>
+                Actual Scrap / Wastage Weight (MT)
+              </label>
+              <input
+                type="number"
+                step="0.001"
+                min="0"
+                className="input-field"
+                value={completeWastageWeight}
+                onChange={(e) => setCompleteWastageWeight(e.target.value)}
+                placeholder="e.g. 0.150"
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setCompletingJob(null)}
+                className="btn btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmComplete}
+                className="btn btn-primary"
+                style={{ fontWeight: '800', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+              >
+                <CheckCircle2 size={16} />
+                <span>Confirm Complete Processing</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {/* Printable Production Plan Modal (Requirement 2) */}
       <PrintProductionPlanModal

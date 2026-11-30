@@ -162,7 +162,8 @@ export const getOrderLineItemSKU = (item = {}) => {
   const type = item.orderType || 'Sheets';
   const matRaw = (item.materialType || item.name || '').toUpperCase();
   let matCode = 'HR';
-  if (matRaw.includes('CRCA')) matCode = 'CRCA';
+  if (matRaw.includes('CHEQUERED') || matRaw.includes('CHQ')) matCode = 'CHQ';
+  else if (matRaw.includes('CRCA')) matCode = 'CRCA';
   else if (matRaw.includes('CR') || matRaw.includes('COLD')) matCode = 'CR';
   else if (matRaw.includes('GPSP')) matCode = 'GPSP';
   else if (matRaw.includes('GP') || matRaw.includes('GALV')) matCode = 'GP';
@@ -200,6 +201,9 @@ export const inferMaterialTypeFromGrade = (grade, name = '') => {
   const n = (name || '').toUpperCase().trim();
   const combined = `${g} ${n}`;
 
+  if (g === 'IS 3502' || combined.includes('CHEQUERED') || combined.includes('CHQ')) {
+    return 'Chequered HR Coil';
+  }
   if (g === 'CRFH' || combined.includes('CRFH') || combined.includes('CRCA') || combined.includes('CR 1') || combined.includes('CR 2') || combined.includes('COLD')) {
     return 'Cold Rolled (CR)';
   }
@@ -220,12 +224,13 @@ export const inferMaterialTypeFromGrade = (grade, name = '') => {
 
 // Grades mapped to steel material qualities
 export const GRADES_BY_MATERIAL = {
-  'Hot Rolled (HR)': ['IS 2062 E250BR', 'IS 2062 E350BR', 'IS 10578 GR 2'],
+  'Hot Rolled (HR)': ['IS 2062 E250BR', 'IS 2062 E350BR', 'IS 10578 GR 2', 'IS 10748 GR 1', 'IS 10748 GR 3', 'IS 3502'],
   'Cold Rolled (CR)': ['IS 513 CR 1', 'IS 513 CR 2', 'CRFH'],
   'Galvanized Plain (GP)': ['120 GSM', '80 GSM', '180 GSM', '275 GSM'],
   'Hot Rolled Pickled & Oiled (HRPO)': ['HRPO', 'IS 2062 E250BR'],
   'GPSP (Galvanized Plain Structural)': ['120 GSM', '80 GSM', '180 GSM', '275 GSM', 'IS 277'],
-  'GL (Galvalume)': ['AZ-150', 'AZ-70', 'AZ-100']
+  'GL (Galvalume)': ['AZ-150', 'AZ-70', 'AZ-100'],
+  'Chequered HR Coil': ['IS 3502', 'IS 2062 E250BR', 'IS 10748 GR 1', 'IS 10748 GR 3']
 };
 
 export const formatSizeSpec = (item, separator = '×') => {

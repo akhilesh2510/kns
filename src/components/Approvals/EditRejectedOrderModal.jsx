@@ -15,6 +15,10 @@ import {
 const STEEL_GRADES = [
   'IS 2062 E250BR',
   'IS 2062 E350BR',
+  'IS 10578 GR 2',
+  'IS 10748 GR 1',
+  'IS 10748 GR 3',
+  'IS 3502',
   'IS 513 CR1',
   'IS 513 CR2',
   'IS 277 GP',
@@ -28,6 +32,7 @@ const MATERIAL_TYPES = [
   'Hot Rolled Pickled & Oiled (HRPO)',
   'GPSP (Galvanized Plain Structural)',
   'GL (Galvalume)',
+  'Chequered HR Coil',
 ];
 
 export const EditRejectedOrderModal = ({ isOpen, onClose, rejectedOrder }) => {
@@ -693,12 +698,34 @@ export const EditRejectedOrderModal = ({ isOpen, onClose, rejectedOrder }) => {
             </div>
             <div className="input-group">
               <label className="input-label">Grade</label>
-              <input
-                type="text"
+              <select
                 className="input-field"
-                value={formData.grade || ''}
-                onChange={(e) => setFormData((p) => ({ ...p, grade: e.target.value }))}
-              />
+                value={formData.grade || 'IS 2062 E250BR'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFormData((p) => ({
+                    ...p,
+                    grade: val,
+                    materialType: val === 'IS 3502' ? 'Chequered HR Coil' : (p.materialType || 'Hot Rolled (HR)'),
+                  }));
+                }}
+              >
+                {STEEL_GRADES.map((g) => (
+                  <option key={g} value={g}>{g}</option>
+                ))}
+              </select>
+            </div>
+            <div className="input-group">
+              <label className="input-label">Steel Quality / Product Type</label>
+              <select
+                className="input-field"
+                value={formData.materialType || 'Hot Rolled (HR)'}
+                onChange={(e) => setFormData((p) => ({ ...p, materialType: e.target.value }))}
+              >
+                {MATERIAL_TYPES.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
             </div>
           </div>
         )}

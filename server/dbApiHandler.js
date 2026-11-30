@@ -1589,23 +1589,15 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         // 4. PRODUCTION PLAN Approval
         else if (reqType === 'PRODUCTION_PLAN') {
           const planId = refId || reqData.id;
-          const allocWt = parseFloat(reqData.usedCoilWeight || reqData.totalWeightMT || 0);
-          const masterCoilId = reqData.masterCoilId || reqData.coilId;
+          const jobLine = (reqData.processingType || '').toLowerCase().includes('slit') ? 'Slitting' : 'Cutting';
+          
+          // Determine next rank in queue for this line
+          const maxRankJob = await ProductionLog.findOne({
+            processingType: { $regex: new RegExp(`^${jobLine}`, 'i') }
+          }).sort({ manualRank: -1 }).lean();
+          const nextRank = ((maxRankJob && typeof maxRankJob.manualRank === 'number') ? maxRankJob.manualRank : 0) + 1;
 
-          if (reqData.stockDeducted === false && allocWt > 0 && masterCoilId) {
-            const masterProd = await Product.findOne({
-              $or: [
-                ...(mongoose.Types.ObjectId.isValid(String(masterCoilId)) ? [{ _id: masterCoilId }] : []),
-                { coilNo: reqData.coilNo },
-                { sku: reqData.coilNo },
-              ],
-            });
-            if (masterProd) {
-              masterProd.quantity = Math.max(0, parseFloat((parseFloat(masterProd.quantity || 0) - allocWt).toFixed(3)));
-              await masterProd.save();
-            }
-          }
-
+          // Note: Stock deduction is deferred to Start Processing action as required
           await ProductionLog.findOneAndUpdate(
             { id: planId },
             {
@@ -1614,7 +1606,8 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
                 id: planId,
                 status: 'Planned',
                 approvalStatus: 'Approved',
-                stockDeducted: true,
+                manualRank: nextRank,
+                stockDeducted: false,
                 approvedAt: new Date().toISOString(),
                 approvedBy: {
                   id: sessionUser.id,
@@ -1630,6 +1623,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
             planId,
             status: 'Planned',
             approvalStatus: 'Approved',
+            manualRank: nextRank,
           };
         }
 
@@ -1801,12 +1795,19 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     }
 
     const { requestId } = body;
-    const reason = body.reason || body.rejectionRemarks || body.remarks || 'Rejected by Admin';
+    const reason = String(body.reason || body.rejectionRemarks || body.remarks || '').trim();
     if (!requestId) {
       return jsonResult(400, {
         success: false,
         error: 'MISSING_REQUEST_ID',
         message: 'requestId is required.',
+      });
+    }
+    if (!reason) {
+      return jsonResult(400, {
+        success: false,
+        error: 'MISSING_REJECTION_REMARKS',
+        message: 'A rejection remark is required when rejecting a request.',
       });
     }
 
@@ -1900,6 +1901,24 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         if (prod) {
           originalDocId = String(prod._id);
         }
+      } else if (reqType === 'PRODUCTION_PLAN' && refId) {
+        const plan = await ProductionLog.findOne({ id: refId }).lean();
+        if (plan) {
+          originalDocId = String(plan._id);
+          latestOrderData = { ...plan, ...latestOrderData };
+        }
+        await ProductionLog.updateOne(
+          { id: refId },
+          {
+            $set: {
+              status: 'Rejected',
+              approvalStatus: 'Rejected',
+              rejectionRemarks: reason,
+              rejectedAt: rejectedAtDate,
+              rejectedBy: rejectedByInfo,
+            },
+          }
+        ).catch(() => {});
       }
 
       // Store in rejectedOrders collection (upsert by referenceId + requestType to prevent duplicates)
@@ -2258,6 +2277,18 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
               },
             }
           );
+        } else if (rejectedDoc.requestType === 'PRODUCTION_PLAN') {
+          delete mergedData._id;
+          await ProductionLog.updateOne(
+            { id: rejectedDoc.referenceId },
+            {
+              $set: {
+                ...mergedData,
+                status: 'Pending Approval',
+                approvalStatus: 'Pending Approval',
+              },
+            }
+          );
         }
 
         // 2. Prevent duplicate pending approval request for same reference
@@ -2448,6 +2479,659 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         success: false,
         message: `Migration failed: ${err.message}`,
       });
+    }
+  }
+
+  // --- Production Workflow Endpoints (Planning, Priority Queue, Execution Sequence, Inventory) ---
+
+  if (url === '/api/db/production-jobs/create' && method === 'POST') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, { success: false, error: 'UNAUTHORIZED', message: 'Authentication required.' });
+    }
+    if (!['Admin', 'Purchase', 'Manager'].includes(sessionUser.role)) {
+      return jsonResult(403, { success: false, error: 'FORBIDDEN', message: 'Only Admin or Purchase users can create production plans.' });
+    }
+
+    const jobData = { ...(body.job || body) };
+    if (!jobData.id) {
+      jobData.id = `JOB-PLN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
+    }
+    if (!jobData.coilNo && !jobData.coilId) {
+      return jsonResult(400, {
+        success: false,
+        error: 'MISSING_SOURCE_COIL',
+        message: 'Source coil information is required to create a production task.',
+      });
+    }
+    const reqQty = parseFloat(jobData.usedCoilWeight || jobData.outputWeight || 0);
+    if (!Number.isFinite(reqQty) || reqQty <= 0) {
+      return jsonResult(400, {
+        success: false,
+        error: 'MISSING_QUANTITY',
+        message: 'Required production/coil quantity must be greater than 0.',
+      });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, { success: false, error: 'DB_NOT_CONFIGURED', message: 'Database not configured.' });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const isPurchaseRole = sessionUser.role === 'Purchase' || sessionUser.role === 'Manager';
+      const isCutting = (jobData.processingType || '').toLowerCase().includes('slit') ? false : true;
+      const jobLine = isCutting ? 'Cutting' : 'Slitting';
+
+      if (isPurchaseRole) {
+        // Prevent duplicate pending approval requests for the same job ID
+        const existingPending = await ApprovalQueue.findOne({
+          requestType: 'PRODUCTION_PLAN',
+          referenceId: jobData.id,
+          status: 'PENDING_ADMIN_APPROVAL',
+        });
+        if (existingPending) {
+          return jsonResult(200, {
+            success: true,
+            pendingApproval: true,
+            alreadyPending: true,
+            job: jobData,
+            approvalRequestId: existingPending.requestId,
+            message: `Production plan ${jobData.id} is already pending Admin approval.`,
+          });
+        }
+
+        jobData.status = 'Pending Approval';
+        jobData.approvalStatus = 'Pending Approval';
+        jobData.stockDeducted = false;
+        jobData.createdBy = { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role };
+        jobData.createdAt = new Date().toISOString();
+
+        await ProductionLog.findOneAndUpdate(
+          { id: jobData.id },
+          { $set: jobData },
+          { upsert: true, returnDocument: 'after' }
+        );
+
+        const approvalReq = await ApprovalQueue.create({
+          requestId: `APPR-PLN-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+          requestType: 'PRODUCTION_PLAN',
+          module: 'Production Planning',
+          referenceId: jobData.id,
+          referenceModel: 'ProductionLog',
+          title: `Production Plan ${jobData.id} (${jobData.coilNo || 'Master Coil'})`,
+          description: `${jobLine} Line Run • ${jobData.usedCoilWeight || jobData.outputWeight || 0} MT${jobData.linkedCustomerName ? ` • ${jobData.linkedCustomerName}` : ''}`,
+          requestData: jobData,
+          requestedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
+          requestedAt: new Date(),
+          status: 'PENDING_ADMIN_APPROVAL',
+        });
+
+        return jsonResult(200, {
+          success: true,
+          pendingApproval: true,
+          job: jobData,
+          approvalRequestId: approvalReq.requestId,
+          message: `Production plan ${jobData.id} submitted by Purchase and sent to Admin Approval Queue.`,
+        });
+      }
+
+      // Admin role: directly approve into Priority Queue
+      const maxRankJob = await ProductionLog.findOne({
+        processingType: { $regex: new RegExp(`^${jobLine}`, 'i') },
+      }).sort({ manualRank: -1 }).lean();
+      const nextRank = ((maxRankJob && typeof maxRankJob.manualRank === 'number') ? maxRankJob.manualRank : 0) + 1;
+
+      jobData.manualRank = nextRank;
+      jobData.status = 'Planned';
+      jobData.approvalStatus = 'Approved';
+      jobData.stockDeducted = false;
+      jobData.approvedAt = new Date().toISOString();
+      jobData.approvedBy = { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role };
+      jobData.createdAt = jobData.createdAt || new Date().toISOString();
+
+      const createdJob = await ProductionLog.findOneAndUpdate(
+        { id: jobData.id },
+        { $set: jobData },
+        { upsert: true, returnDocument: 'after' }
+      );
+
+      return jsonResult(200, {
+        success: true,
+        pendingApproval: false,
+        job: createdJob || jobData,
+        message: `Production task ${jobData.id} queued in ${jobLine} Line Priority Queue at rank #${nextRank}.`,
+      });
+    } catch (err) {
+      return jsonResult(500, { success: false, error: err.message, message: `Failed to create production job: ${err.message}` });
+    }
+  }
+
+  if (url === '/api/db/production-jobs/rank' && method === 'POST') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, { success: false, error: 'UNAUTHORIZED', message: 'Authentication required.' });
+    }
+    if (sessionUser.role !== 'Admin') {
+      return jsonResult(403, { success: false, error: 'FORBIDDEN', message: 'Only Administrators can reorder the priority queue.' });
+    }
+
+    const { line, rankedJobIds, reorderedJobs } = body;
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, { success: false, error: 'DB_NOT_CONFIGURED', message: 'Database not configured.' });
+    }
+
+    try {
+      await connectDB(targetUri);
+      if (Array.isArray(rankedJobIds)) {
+        for (let i = 0; i < rankedJobIds.length; i++) {
+          await ProductionLog.updateOne(
+            { id: rankedJobIds[i], status: 'Planned', approvalStatus: 'Approved' },
+            { $set: { manualRank: i + 1 } }
+          );
+        }
+      } else if (Array.isArray(reorderedJobs)) {
+        for (const r of reorderedJobs) {
+          if (r.id) {
+            await ProductionLog.updateOne(
+              { id: r.id, status: 'Planned', approvalStatus: 'Approved' },
+              { $set: { manualRank: Number(r.manualRank) || 0 } }
+            );
+          }
+        }
+      }
+
+      return jsonResult(200, {
+        success: true,
+        message: 'Priority queue rankings persisted successfully.',
+      });
+    } catch (err) {
+      return jsonResult(500, { success: false, error: err.message, message: `Failed to update rankings: ${err.message}` });
+    }
+  }
+
+  if (url === '/api/db/production-jobs/start' && method === 'POST') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, { success: false, error: 'UNAUTHORIZED', message: 'Authentication required.' });
+    }
+    if (sessionUser.role !== 'Admin' && sessionUser.role !== 'Worker') {
+      return jsonResult(403, { success: false, error: 'FORBIDDEN', message: 'Only authorized production operators or Admins can start processing.' });
+    }
+
+    const { jobId } = body;
+    if (!jobId) {
+      return jsonResult(400, { success: false, error: 'MISSING_JOB_ID', message: 'jobId is required.' });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, { success: false, error: 'DB_NOT_CONFIGURED', message: 'Database not configured.' });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const job = await ProductionLog.findOne({ id: jobId });
+      if (!job) {
+        return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Production job ${jobId} not found.` });
+      }
+
+      // Idempotency: if already in progress or completed, return success without double-deduction
+      if (job.status === 'In Progress' || job.status === 'Completed' || job.status === 'Stocked') {
+        return jsonResult(200, {
+          success: true,
+          alreadyStarted: true,
+          job,
+          message: `Job ${jobId} is already in state: ${job.status}.`,
+        });
+      }
+
+      // Only Admin-approved Planned jobs can start processing
+      if (job.approvalStatus !== 'Approved' || job.status !== 'Planned') {
+        return jsonResult(400, {
+          success: false,
+          error: 'INVALID_STATE',
+          message: `Job ${jobId} cannot start because its status is ${job.status} (Approval: ${job.approvalStatus || 'Pending'}).`,
+        });
+      }
+
+      // Validate source coil in Product collection
+      const coilQuery = {
+        $or: [
+          ...(mongoose.Types.ObjectId.isValid(String(job.coilId)) ? [{ _id: job.coilId }] : []),
+          { coilNo: job.coilNo },
+          { sku: job.coilNo },
+        ],
+      };
+      const sourceCoil = await Product.findOne(coilQuery);
+      const currentCoilStock = parseFloat(sourceCoil?.quantity || 0);
+      const requiredQty = parseFloat(job.usedCoilWeight || job.outputWeight || 0);
+
+      if (!sourceCoil || currentCoilStock <= 0) {
+        return jsonResult(400, {
+          success: false,
+          error: 'COIL_OUT_OF_STOCK',
+          message: `Source coil ${job.coilNo || job.coilId} is not available in inventory stock.`,
+        });
+      }
+
+      if (requiredQty > currentCoilStock + 0.001) {
+        return jsonResult(400, {
+          success: false,
+          error: 'INSUFFICIENT_STOCK',
+          message: `Insufficient stock for coil ${job.coilNo || job.coilId}. Required: ${requiredQty} MT, Available: ${currentCoilStock} MT.`,
+        });
+      }
+
+      // Atomically claim the job transition to prevent concurrent double-deduction
+      const claimedJob = await ProductionLog.findOneAndUpdate(
+        {
+          id: jobId,
+          status: 'Planned',
+          approvalStatus: 'Approved',
+          stockDeducted: { $ne: true },
+        },
+        {
+          $set: {
+            status: 'In Progress',
+            stockDeducted: true,
+            startedAt: new Date(),
+            startedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
+            sourceCoilId: String(sourceCoil._id),
+          },
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!claimedJob) {
+        const latestJob = await ProductionLog.findOne({ id: jobId });
+        return jsonResult(200, {
+          success: true,
+          alreadyStarted: true,
+          job: latestJob || job,
+          message: `Job ${jobId} was already started.`,
+        });
+      }
+
+      // Deduct source coil quantity ONCE and link traceability
+      if (requiredQty > 0) {
+        const remainingQty = Math.max(0, parseFloat((currentCoilStock - requiredQty).toFixed(3)));
+        sourceCoil.quantity = remainingQty;
+        if (remainingQty <= 0.0001) {
+          sourceCoil.isProcessed = true;
+        }
+        sourceCoil.set('issuedToJobId', claimedJob.id);
+        sourceCoil.set('lastProductionJobId', claimedJob.id);
+        const existingJobIds = Array.isArray(sourceCoil.get('productionJobIds')) ? sourceCoil.get('productionJobIds') : [];
+        if (!existingJobIds.includes(claimedJob.id)) {
+          sourceCoil.set('productionJobIds', [...existingJobIds, claimedJob.id]);
+        }
+        await sourceCoil.save();
+      }
+
+      return jsonResult(200, {
+        success: true,
+        job: claimedJob,
+        sourceCoil: {
+          id: sourceCoil._id,
+          coilNo: sourceCoil.coilNo,
+          remainingQuantity: sourceCoil.quantity,
+        },
+        message: `Job ${jobId} started! Source coil ${job.coilNo} deducted by ${requiredQty} MT.`,
+      });
+    } catch (err) {
+      return jsonResult(500, { success: false, error: err.message, message: `Failed to start processing: ${err.message}` });
+    }
+  }
+
+  if (url === '/api/db/production-jobs/complete' && method === 'POST') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, { success: false, error: 'UNAUTHORIZED', message: 'Authentication required.' });
+    }
+    if (sessionUser.role !== 'Admin' && sessionUser.role !== 'Worker') {
+      return jsonResult(403, { success: false, error: 'FORBIDDEN', message: 'Only authorized production operators or Admins can complete processing.' });
+    }
+
+    const { jobId, producedWeightMT, wastageMT } = body;
+    if (!jobId) {
+      return jsonResult(400, { success: false, error: 'MISSING_JOB_ID', message: 'jobId is required.' });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, { success: false, error: 'DB_NOT_CONFIGURED', message: 'Database not configured.' });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const job = await ProductionLog.findOne({ id: jobId });
+      if (!job) {
+        return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Production job ${jobId} not found.` });
+      }
+
+      // Idempotency: if already completed or stocked, return existing state
+      if (job.status === 'Completed' || job.status === 'Stocked') {
+        return jsonResult(200, {
+          success: true,
+          alreadyCompleted: true,
+          job,
+          message: `Job ${jobId} is already in state: ${job.status}.`,
+        });
+      }
+
+      if (job.status !== 'In Progress') {
+        return jsonResult(400, {
+          success: false,
+          error: 'INVALID_STATE',
+          message: `Job ${jobId} must be In Progress before completing (current status: ${job.status}).`,
+        });
+      }
+
+      const finalProducedMT = parseFloat(producedWeightMT !== undefined ? producedWeightMT : job.outputWeight) || 0;
+      const finalWastageMT = parseFloat(wastageMT !== undefined ? wastageMT : (job.pendingScrapMT || 0)) || 0;
+
+      if (finalProducedMT <= 0) {
+        return jsonResult(400, {
+          success: false,
+          error: 'INVALID_OUTPUT_WEIGHT',
+          message: 'Actual produced output weight (MT) must be greater than 0.',
+        });
+      }
+
+      const completedJob = await ProductionLog.findOneAndUpdate(
+        { id: jobId, status: 'In Progress' },
+        {
+          $set: {
+            status: 'Completed',
+            completedAt: new Date(),
+            completedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
+            producedWeightMT: finalProducedMT,
+            wastageMT: finalWastageMT,
+          },
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!completedJob) {
+        const latestJob = await ProductionLog.findOne({ id: jobId });
+        return jsonResult(200, {
+          success: true,
+          alreadyCompleted: true,
+          job: latestJob || job,
+          message: `Job ${jobId} was already completed.`,
+        });
+      }
+
+      return jsonResult(200, {
+        success: true,
+        job: completedJob,
+        message: `Job ${jobId} marked Completed! Output: ${finalProducedMT} MT, Wastage: ${finalWastageMT} MT.`,
+      });
+    } catch (err) {
+      return jsonResult(500, { success: false, error: err.message, message: `Failed to complete processing: ${err.message}` });
+    }
+  }
+
+  if (url === '/api/db/production-jobs/add-to-stock' && method === 'POST') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, { success: false, error: 'UNAUTHORIZED', message: 'Authentication required.' });
+    }
+    if (sessionUser.role !== 'Admin' && sessionUser.role !== 'Worker') {
+      return jsonResult(403, { success: false, error: 'FORBIDDEN', message: 'Only authorized production operators or Admins can post finished stock to Inventory.' });
+    }
+
+    const { jobId, finishedGoods = [], location = 'D-34/1', scrapLocation = 'Plant Scrap Yard' } = body;
+    if (!jobId) {
+      return jsonResult(400, { success: false, error: 'MISSING_JOB_ID', message: 'jobId is required.' });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, { success: false, error: 'DB_NOT_CONFIGURED', message: 'Database not configured.' });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const job = await ProductionLog.findOne({ id: jobId });
+      if (!job) {
+        return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Production job ${jobId} not found.` });
+      }
+
+      // Idempotency: if stock is already added, return without creating duplicate inventory items
+      if (job.stockAdded === true || job.status === 'Stocked') {
+        return jsonResult(200, {
+          success: true,
+          alreadyStocked: true,
+          job,
+          message: `Output stock for job ${jobId} has already been added to Inventory.`,
+        });
+      }
+
+      if (job.status !== 'Completed') {
+        return jsonResult(400, {
+          success: false,
+          error: 'INVALID_STATE',
+          message: `Job ${jobId} must be Completed before adding to stock (current status: ${job.status}).`,
+        });
+      }
+
+      // Atomically claim stock posting so concurrent retries cannot create duplicate items
+      const claimedStockJob = await ProductionLog.findOneAndUpdate(
+        { id: jobId, status: 'Completed', stockAdded: { $ne: true } },
+        {
+          $set: {
+            status: 'Stocked',
+            stockAdded: true,
+            stockedAt: new Date(),
+            stockedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
+          },
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!claimedStockJob) {
+        const latestJob = await ProductionLog.findOne({ id: jobId });
+        return jsonResult(200, {
+          success: true,
+          alreadyStocked: true,
+          job: latestJob || job,
+          message: `Output stock for job ${jobId} has already been added to Inventory.`,
+        });
+      }
+
+      const timestamp = Date.now();
+      const isCutting = (job.processingType || '').toLowerCase().includes('slit') ? false : true;
+      const createdProducts = [];
+
+      // Determine items to insert into Product inventory
+      let itemsToStock = Array.isArray(finishedGoods) && finishedGoods.length > 0 ? finishedGoods : [];
+      if (itemsToStock.length === 0) {
+        if (isCutting && Array.isArray(job.cutSizes) && job.cutSizes.length > 0) {
+          itemsToStock = job.cutSizes.map((cs, idx) => ({
+            sku: `SHT-CUT-${timestamp}-${idx + 1}`,
+            name: `${job.grade} Cut Steel Sheets (${job.thickness} × ${cs.cutLength || cs.length}mm)`,
+            category: 'Sheets',
+            coilNo: `SH-${job.grade.replace(/\s+/g, '')}-${Date.now().toString().slice(-4)}${idx}`,
+            size: `${job.thickness} x ${job.width} x ${cs.cutLength || cs.length}mm`,
+            grade: job.grade,
+            materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+            quantity: parseFloat(cs.weight || cs.totalWeightMT || 0),
+            unitPrice: 62000,
+            costPrice: 52000,
+            location: location,
+            jobId: job.id,
+            sourceCoilNo: job.coilNo,
+            description: `Factory cut (${cs.numPieces || cs.quantityPcs || 0} pcs @ ${cs.cutLength || cs.length}mm) from Coil ${job.coilNo} — Job ${job.id}`,
+          }));
+        } else if (!isCutting && Array.isArray(job.slitSizes) && job.slitSizes.length > 0) {
+          itemsToStock = job.slitSizes.map((ss, idx) => ({
+            sku: `SLIT-STP-${timestamp}-${idx + 1}`,
+            name: `${job.grade} Slit Coil Strip (${ss.slitWidth}mm Width)`,
+            category: 'Slit Coils',
+            coilNo: `SL-${job.grade.replace(/\s+/g, '')}-${Date.now().toString().slice(-4)}${idx}`,
+            size: `${job.thickness} x ${ss.slitWidth}mm x Continuous`,
+            grade: job.grade,
+            materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+            quantity: parseFloat(ss.totalWeight || ss.weight || 0),
+            unitPrice: 61500,
+            costPrice: 51500,
+            location: location,
+            jobId: job.id,
+            sourceCoilNo: job.coilNo,
+            description: `Factory slitting from Coil ${job.coilNo} — Job ${job.id}`,
+          }));
+        } else {
+          itemsToStock = [{
+            sku: `PROD-${job.id}-${timestamp}`,
+            name: `${job.grade} Processed Stock`,
+            category: isCutting ? 'Sheets' : 'Slit Coils',
+            coilNo: `PROD-${Date.now().toString().slice(-4)}`,
+            size: `${job.thickness} x ${job.width}`,
+            grade: job.grade,
+            materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+            quantity: parseFloat(job.producedWeightMT || job.outputWeight || 0),
+            unitPrice: 62000,
+            costPrice: 52000,
+            location: location,
+            jobId: job.id,
+            sourceCoilNo: job.coilNo,
+            description: `Factory production from Coil ${job.coilNo} — Job ${job.id}`,
+          }];
+        }
+      }
+
+      for (const item of itemsToStock) {
+        const prod = await Product.create({
+          name: item.name,
+          category: item.category || (isCutting ? 'Sheets' : 'Slit Coils'),
+          sku: item.sku || `PROD-${timestamp}-${Math.floor(100 + Math.random() * 900)}`,
+          coilNo: item.coilNo || `PROD-${Math.floor(100 + Math.random() * 900)}`,
+          size: item.size || `${job.thickness} x ${job.width}`,
+          thickness: item.thickness || job.thickness,
+          width: item.width || job.width,
+          length: item.length || 'Continuous',
+          grade: item.grade || job.grade,
+          materialType: item.materialType || job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+          quantity: parseFloat(item.quantity || item.weight || 0),
+          minThreshold: 5,
+          unitPrice: item.unitPrice || 62000,
+          costPrice: item.costPrice || 52000,
+          supplier: item.supplier || `Factory ${job.processingType || 'Production'} Line 1`,
+          location: item.location || location,
+          status: 'In Stock',
+          jobId: job.id,
+          sourceCoilNo: job.coilNo,
+          sourceCoilId: job.coilId,
+          description: item.description || `Factory produced from Master Coil ${job.coilNo} — Job ${job.id}`,
+        });
+        createdProducts.push(prod);
+      }
+
+      // Add scrap stock item if wastage was recorded
+      const wastage = parseFloat(job.wastageMT || 0);
+      if (wastage > 0.0001) {
+        const scrapProd = await Product.create({
+          name: `Tail-end Scrap (${job.coilNo})`,
+          category: 'Scrap',
+          sku: `SCRAP-${job.coilNo}-${Date.now().toString().slice(-4)}`,
+          coilNo: `SCRAP-${job.coilNo}`,
+          grade: job.grade,
+          materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+          quantity: wastage,
+          unitPrice: 28000,
+          costPrice: 25000,
+          supplier: 'Plant Scrap Yard',
+          location: scrapLocation || 'Plant Scrap Yard',
+          status: 'In Stock',
+          jobId: job.id,
+          sourceCoilNo: job.coilNo,
+          description: `Production wastage / tail-end scrap from Job ${job.id} (${job.coilNo})`,
+        });
+        createdProducts.push(scrapProd);
+      }
+
+      claimedStockJob.finishedGoods = createdProducts.map(p => ({
+        id: p._id,
+        sku: p.sku,
+        coilNo: p.coilNo,
+        name: p.name,
+        quantity: p.quantity,
+        category: p.category,
+      }));
+      await claimedStockJob.save();
+
+      return jsonResult(200, {
+        success: true,
+        job: claimedStockJob,
+        createdProducts,
+        message: `Successfully added ${createdProducts.length} finished/scrap item(s) to Inventory!`,
+      });
+    } catch (err) {
+      return jsonResult(500, { success: false, error: err.message, message: `Failed to add stock to inventory: ${err.message}` });
+    }
+  }
+
+  if (url === '/api/db/production-jobs/cancel' && method === 'POST') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, { success: false, error: 'UNAUTHORIZED', message: 'Authentication required.' });
+    }
+
+    const { jobId } = body;
+    if (!jobId) {
+      return jsonResult(400, { success: false, error: 'MISSING_JOB_ID', message: 'jobId is required.' });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, { success: false, error: 'DB_NOT_CONFIGURED', message: 'Database not configured.' });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const job = await ProductionLog.findOne({ id: jobId });
+      if (!job) {
+        return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Job ${jobId} not found.` });
+      }
+
+      // Restore stock if it was deducted and job was cancelled before being completed/stocked
+      if (job.stockDeducted && job.status !== 'Completed' && job.status !== 'Stocked') {
+        const requiredQty = parseFloat(job.usedCoilWeight || job.outputWeight || 0);
+        if (requiredQty > 0) {
+          const sourceCoil = await Product.findOne({
+            $or: [
+              ...(mongoose.Types.ObjectId.isValid(String(job.coilId)) ? [{ _id: job.coilId }] : []),
+              { coilNo: job.coilNo },
+              { sku: job.coilNo },
+            ],
+          });
+          if (sourceCoil) {
+            sourceCoil.quantity = parseFloat(((parseFloat(sourceCoil.quantity) || 0) + requiredQty).toFixed(3));
+            await sourceCoil.save();
+          }
+        }
+      }
+
+      // Cancel any pending approval request for this job
+      await ApprovalQueue.updateMany(
+        { referenceId: jobId, status: PENDING_STATUS_QUERY },
+        { $set: { status: 'CANCELLED' } }
+      );
+
+      job.status = 'Cancelled';
+      job.approvalStatus = 'Rejected';
+      await job.save();
+
+      return jsonResult(200, {
+        success: true,
+        message: `Production job ${jobId} cancelled and removed from active queue.`,
+      });
+    } catch (err) {
+      return jsonResult(500, { success: false, error: err.message, message: `Failed to cancel job: ${err.message}` });
     }
   }
 
