@@ -61,6 +61,8 @@ export const PlanningView = () => {
   const [completingJob, setCompletingJob] = useState(null);
   const [completeProducedWeight, setCompleteProducedWeight] = useState('');
   const [completeWastageWeight, setCompleteWastageWeight] = useState('');
+  const [addingStockJobId, setAddingStockJobId] = useState(null);
+  const addingStockLockRef = React.useRef(new Set());
 
   // Filter Master Coils with POSITIVE stock from inventory for cutting & slitting (excluding Scrap items)
   const masterCoils = products
@@ -1222,6 +1224,12 @@ export const PlanningView = () => {
       return;
     }
 
+    if (addingStockLockRef.current.has(job.id) || addingStockJobId === job.id) {
+      return;
+    }
+    addingStockLockRef.current.add(job.id);
+    setAddingStockJobId(job.id);
+
     try {
       const res = await authenticatedFetch('/api/db/production-jobs/add-to-stock', {
         method: 'POST',
@@ -1267,6 +1275,9 @@ export const PlanningView = () => {
         title: 'Error',
         message: `Failed to add stock: ${err.message}`
       });
+    } finally {
+      addingStockLockRef.current.delete(job.id);
+      setAddingStockJobId(null);
     }
   };
 
@@ -3376,6 +3387,7 @@ export const PlanningView = () => {
                               {isAdmin ? (
                                 <button
                                   onClick={() => handleAddToStock(job)}
+                                  disabled={addingStockJobId === job.id || job.stockAdded}
                                   className="btn btn-success"
                                   title="Add produced output and scrap items to active Inventory stock"
                                   style={{
@@ -3385,11 +3397,12 @@ export const PlanningView = () => {
                                     marginTop: '0.1rem',
                                     width: '100%',
                                     justifyContent: 'center',
-                                    gap: '0.35rem'
+                                    gap: '0.35rem',
+                                    opacity: addingStockJobId === job.id ? 0.65 : 1,
                                   }}
                                 >
                                   <Box size={15} />
-                                  <span>Add to Stock</span>
+                                  <span>{addingStockJobId === job.id ? 'Adding to Stock...' : 'Add to Stock'}</span>
                                 </button>
                               ) : (
                                 <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>

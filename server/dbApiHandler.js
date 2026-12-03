@@ -2658,12 +2658,39 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
 
     try {
       await connectDB(targetUri);
-      const rejectedOrders = await RejectedOrder.find({ status: { $in: ['rejected', 'resubmitted'] } })
-        .sort({ rejectedAt: -1 })
-        .lean();
+      const qs = rawUrl.includes('?') ? rawUrl.split('?')[1] : '';
+      const params = new URLSearchParams(qs);
+      const page = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(params.get('limit') || '50', 10) || 50));
+      const statusFilter = params.get('status');
+      const query = statusFilter && ['rejected', 'resubmitted'].includes(statusFilter)
+        ? { status: statusFilter }
+        : { status: { $in: ['rejected', 'resubmitted'] } };
+
+      const qStart = Date.now();
+      const [rejectedOrders, totalCount, activeRejectedCount, resubmittedCount] = await Promise.all([
+        RejectedOrder.find(query)
+          .select('-revisionHistory -__v')
+          .sort({ rejectedAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        RejectedOrder.countDocuments(query),
+        RejectedOrder.countDocuments({ status: 'rejected' }),
+        RejectedOrder.countDocuments({ status: 'resubmitted' }),
+      ]);
+      const queryTimeMs = Date.now() - qStart;
+
       return jsonResult(200, {
         success: true,
-        count: rejectedOrders.filter(r => r.status === 'rejected' || !r.status).length,
+        count: activeRejectedCount,
+        totalCount,
+        activeRejectedCount,
+        resubmittedCount,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+        queryTimeMs,
         rejectedOrders,
       });
     } catch (err) {
@@ -3607,12 +3634,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Production job ${jobId} not found.` });
       }
 
-      // Idempotency: if stock is already added, return without creating duplicate inventory items
+      // Idempotency: if stock is already added, return existing products without creating duplicates
       if (job.stockAdded === true || job.status === 'Stocked') {
+        const existingProducts = await Product.find({ jobId }).lean();
         return jsonResult(200, {
           success: true,
           alreadyStocked: true,
           job,
+          createdProducts: existingProducts,
           message: `Output stock for job ${jobId} has already been added to Inventory.`,
         });
       }
@@ -3640,11 +3669,15 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       );
 
       if (!claimedStockJob) {
-        const latestJob = await ProductionLog.findOne({ id: jobId });
+        const [latestJob, existingProducts] = await Promise.all([
+          ProductionLog.findOne({ id: jobId }).lean(),
+          Product.find({ jobId }).lean(),
+        ]);
         return jsonResult(200, {
           success: true,
           alreadyStocked: true,
           job: latestJob || job,
+          createdProducts: existingProducts,
           message: `Output stock for job ${jobId} has already been added to Inventory.`,
         });
       }
@@ -3710,36 +3743,46 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         }
       }
 
-      for (const item of itemsToStock) {
-        const prod = await Product.create({
-          name: item.name,
-          category: item.category || (isCutting ? 'Sheets' : 'Slit Coils'),
-          sku: item.sku || `PROD-${timestamp}-${Math.floor(100 + Math.random() * 900)}`,
-          coilNo: item.coilNo || `PROD-${Math.floor(100 + Math.random() * 900)}`,
-          size: item.size || `${job.thickness} x ${job.width}`,
-          thickness: item.thickness || job.thickness,
-          width: item.width || job.width,
-          length: item.length || 'Continuous',
-          grade: item.grade || job.grade,
-          materialType: item.materialType || job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
-          quantity: parseFloat(item.quantity || item.weight || 0),
-          minThreshold: 5,
-          unitPrice: item.unitPrice || 62000,
-          costPrice: item.costPrice || 52000,
-          supplier: item.supplier || `Factory ${job.processingType || 'Production'} Line 1`,
-          location: item.location || location,
-          status: 'In Stock',
-          jobId: job.id,
-          sourceCoilNo: job.coilNo,
-          sourceCoilId: job.coilId,
-          description: item.description || `Factory produced from Master Coil ${job.coilNo} — Job ${job.id}`,
-        });
+      for (let idx = 0; idx < itemsToStock.length; idx++) {
+        const item = itemsToStock[idx];
+        const outputKey = `${job.id}::${idx}`;
+        const existingProd = await Product.findOne({ productionOutputKey: outputKey });
+        const prod = existingProd || await Product.findOneAndUpdate(
+          { productionOutputKey: outputKey },
+          {
+            $setOnInsert: {
+              name: item.name,
+              category: item.category || (isCutting ? 'Sheets' : 'Slit Coils'),
+              sku: item.sku || `PROD-${timestamp}-${idx + 1}`,
+              coilNo: item.coilNo || `PROD-${String(timestamp).slice(-4)}${idx}`,
+              size: item.size || `${job.thickness} x ${job.width}`,
+              thickness: item.thickness || job.thickness,
+              width: item.width || job.width,
+              length: item.length || 'Continuous',
+              grade: item.grade || job.grade,
+              materialType: item.materialType || job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+              quantity: parseFloat(item.quantity || item.weight || 0),
+              minThreshold: 5,
+              unitPrice: item.unitPrice || 62000,
+              costPrice: item.costPrice || 52000,
+              supplier: item.supplier || `Factory ${job.processingType || 'Production'} Line 1`,
+              location: item.location || location,
+              status: 'In Stock',
+              jobId: job.id,
+              sourceCoilNo: job.coilNo,
+              sourceCoilId: job.coilId,
+              productionOutputKey: outputKey,
+              description: item.description || `Factory produced from Master Coil ${job.coilNo} — Job ${job.id}`,
+            },
+          },
+          { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+        );
         createdProducts.push(prod);
 
-        // Record authoritative Factory Ledger & InwardLog entries for Sheets / Slit Coils
+        // Record authoritative Factory Ledger & InwardLog entries once for Sheets / Slit Coils
         const prodQty = parseFloat(prod.quantity) || 0;
         const prodCatLower = String(prod.category || '').toLowerCase();
-        if (prodQty > 0 && (prodCatLower.includes('sheet') || prodCatLower.includes('slit'))) {
+        if (!existingProd && prodQty > 0 && (prodCatLower.includes('sheet') || prodCatLower.includes('slit'))) {
           await SheetsLedger.create({
             date: new Date(),
             type: 'PRODUCTION',
@@ -3775,26 +3818,34 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         }
       }
 
-      // Add scrap stock item if wastage was recorded
+      // Add scrap stock item idempotently if wastage was recorded
       const wastage = parseFloat(job.wastageMT || 0);
       if (wastage > 0.0001) {
-        const scrapProd = await Product.create({
-          name: `Tail-end Scrap (${job.coilNo})`,
-          category: 'Scrap',
-          sku: `SCRAP-${job.coilNo}-${Date.now().toString().slice(-4)}`,
-          coilNo: `SCRAP-${job.coilNo}`,
-          grade: job.grade,
-          materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
-          quantity: wastage,
-          unitPrice: 28000,
-          costPrice: 25000,
-          supplier: 'Plant Scrap Yard',
-          location: scrapLocation || 'Plant Scrap Yard',
-          status: 'In Stock',
-          jobId: job.id,
-          sourceCoilNo: job.coilNo,
-          description: `Production wastage / tail-end scrap from Job ${job.id} (${job.coilNo})`,
-        });
+        const scrapKey = `${job.id}::SCRAP`;
+        const scrapProd = await Product.findOneAndUpdate(
+          { productionOutputKey: scrapKey },
+          {
+            $setOnInsert: {
+              name: `Tail-end Scrap (${job.coilNo})`,
+              category: 'Scrap',
+              sku: `SCRAP-${job.coilNo}-${Date.now().toString().slice(-4)}`,
+              coilNo: `SCRAP-${job.coilNo}`,
+              grade: job.grade,
+              materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
+              quantity: wastage,
+              unitPrice: 28000,
+              costPrice: 25000,
+              supplier: 'Plant Scrap Yard',
+              location: scrapLocation || 'Plant Scrap Yard',
+              status: 'In Stock',
+              jobId: job.id,
+              sourceCoilNo: job.coilNo,
+              productionOutputKey: scrapKey,
+              description: `Production wastage / tail-end scrap from Job ${job.id} (${job.coilNo})`,
+            },
+          },
+          { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+        );
         createdProducts.push(scrapProd);
       }
 
@@ -3854,6 +3905,13 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       const job = await ProductionLog.findOne({ id: jobId });
       if (!job) {
         return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Job ${jobId} not found.` });
+      }
+      if (job.stockAdded || job.status === 'Stocked') {
+        return jsonResult(400, {
+          success: false,
+          error: 'ALREADY_STOCKED',
+          message: `Job ${jobId} has already been stocked into inventory and cannot be cancelled.`,
+        });
       }
 
       // Restore stock if it was deducted and job was cancelled before being completed/stocked

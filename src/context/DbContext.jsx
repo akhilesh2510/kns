@@ -256,12 +256,18 @@ export const DbProvider = ({ children }) => {
       });
       if (res.ok && data?.success) {
         setApprovalQueue((prev) => prev.filter((r) => r.requestId !== requestId));
+        if (data.rejectedOrder) {
+          setRejectedOrders((prev) => {
+            const filtered = prev.filter((r) => r.rejectedId !== data.rejectedOrder.rejectedId);
+            return [data.rejectedOrder, ...filtered];
+          });
+        }
         showToast({
           type: 'info',
           title: 'Request Rejected',
           message: data.message || 'Request rejected and moved to Rejected Requests Queue.',
         });
-        await fetchDbData();
+        void fetchDbData();
         return { success: true, data };
       }
       console.error('[Rejection API Error]', { status: res.status, requestId, error: data?.error, message: data?.message });
@@ -354,13 +360,18 @@ export const DbProvider = ({ children }) => {
         body: JSON.stringify({ rejectedId, updatedOrderData, ...meta }),
       });
       if (res.ok && data?.success) {
-        setRejectedOrders((prev) => prev.filter((r) => r.rejectedId !== rejectedId));
+        setRejectedOrders((prev) =>
+          prev.map((r) => (r.rejectedId === rejectedId ? { ...r, status: 'resubmitted' } : r))
+        );
+        if (data.approvalRequest) {
+          setApprovalQueue((prev) => [data.approvalRequest, ...prev]);
+        }
         showToast({
           type: 'success',
           title: 'Resubmitted for Admin Approval',
           message: data.message || 'Corrected request sent back to Centralized Approval Queue.',
         });
-        await fetchDbData();
+        void fetchDbData();
         return { success: true, approvalRequest: data.approvalRequest };
       }
       showToast({

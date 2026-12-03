@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../UI/Modal';
 import { useDb } from '../../context/DbContext';
+import { apiUrl, getAuthHeaders, safeFetchJson } from '../../utils/api';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import {
   AlertTriangle,
@@ -41,6 +42,7 @@ export const EditRejectedOrderModal = ({ isOpen, onClose, rejectedOrder }) => {
   const [formData, setFormData] = useState({});
   const [resubmitNotes, setResubmitNotes] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const [loadedHistory, setLoadedHistory] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
@@ -49,8 +51,28 @@ export const EditRejectedOrderModal = ({ isOpen, onClose, rejectedOrder }) => {
       setFormData(cloned);
       setResubmitNotes('');
       setShowHistory(false);
+      setLoadedHistory(Array.isArray(rejectedOrder.revisionHistory) ? rejectedOrder.revisionHistory : null);
     }
   }, [rejectedOrder, isOpen]);
+
+  useEffect(() => {
+    if (!showHistory || !isOpen || !rejectedOrder?.rejectedId || loadedHistory !== null) return;
+    let active = true;
+    safeFetchJson(apiUrl('/api/db/rejected-orders/detail'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ rejectedId: rejectedOrder.rejectedId }),
+    })
+      .then(({ res, data }) => {
+        if (active && res.ok && data?.success && data.rejectedOrder) {
+          setLoadedHistory(Array.isArray(data.rejectedOrder.revisionHistory) ? data.rejectedOrder.revisionHistory : []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [showHistory, isOpen, rejectedOrder?.rejectedId, loadedHistory]);
 
   if (!rejectedOrder) return null;
 
@@ -234,7 +256,11 @@ export const EditRejectedOrderModal = ({ isOpen, onClose, rejectedOrder }) => {
     }
   };
 
-  const historyList = Array.isArray(rejectedOrder.revisionHistory) ? rejectedOrder.revisionHistory : [];
+  const historyList = Array.isArray(loadedHistory)
+    ? loadedHistory
+    : Array.isArray(rejectedOrder.revisionHistory)
+    ? rejectedOrder.revisionHistory
+    : [];
 
   return (
     <Modal

@@ -267,9 +267,7 @@ export const RejectedOrdersView = () => {
     setIsRefreshing(true);
     setLoadError('');
     try {
-      await fetchRejectedOrders();
-      await fetchApprovalQueue();
-      await fetchDbData();
+      await Promise.all([fetchRejectedOrders(), fetchApprovalQueue()]);
     } catch (err) {
       setLoadError(err?.message || 'Failed to refresh rejected requests.');
     } finally {
