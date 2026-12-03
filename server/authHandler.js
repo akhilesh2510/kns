@@ -88,56 +88,67 @@ function getSessionSecret() {
   return crypto.createHash('sha256').update(`knspl-auth:${seed}`).digest('hex');
 }
 
+const cachedEnvRoleHashes = new Map();
+
 function getHashesForRole(role) {
+  if (cachedEnvRoleHashes.has(role)) {
+    return cachedEnvRoleHashes.get(role);
+  }
+
+  let hashes = [];
   if (role === 'Admin') {
     if (process.env.AUTH_ADMIN_PASSWORD_HASH) {
-      return process.env.AUTH_ADMIN_PASSWORD_HASH.split(',').map((s) => s.trim()).filter(Boolean);
+      hashes = process.env.AUTH_ADMIN_PASSWORD_HASH.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (process.env.AUTH_ADMIN_PASSWORD) {
+      hashes = [bcrypt.hashSync(process.env.AUTH_ADMIN_PASSWORD, 10)];
+    } else {
+      hashes = DEFAULT_ADMIN_HASHES;
     }
-    if (process.env.AUTH_ADMIN_PASSWORD) {
-      return [bcrypt.hashSync(process.env.AUTH_ADMIN_PASSWORD, 10)];
-    }
-    return DEFAULT_ADMIN_HASHES;
-  }
-
-  if (role === 'Manager' || role === 'Purchase') {
+  } else if (role === 'Manager' || role === 'Purchase') {
     if (process.env.AUTH_PURCHASE_PASSWORD_HASHES || process.env.AUTH_MANAGER_PASSWORD_HASHES) {
       const val = process.env.AUTH_PURCHASE_PASSWORD_HASHES || process.env.AUTH_MANAGER_PASSWORD_HASHES;
-      return val.split(',').map((s) => s.trim()).filter(Boolean);
-    }
-    if (process.env.AUTH_PURCHASE_PASSWORDS || process.env.AUTH_MANAGER_PASSWORDS) {
+      hashes = val.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (process.env.AUTH_PURCHASE_PASSWORDS || process.env.AUTH_MANAGER_PASSWORDS) {
       const val = process.env.AUTH_PURCHASE_PASSWORDS || process.env.AUTH_MANAGER_PASSWORDS;
-      return val.split(',')
+      hashes = val
+        .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
         .map((pw) => bcrypt.hashSync(pw, 10));
+    } else {
+      hashes = DEFAULT_MANAGER_HASHES;
     }
-    return DEFAULT_MANAGER_HASHES;
-  }
-
-  if (role === 'Sales') {
+  } else if (role === 'Sales') {
     if (process.env.AUTH_SALES_PASSWORD_HASHES) {
-      return process.env.AUTH_SALES_PASSWORD_HASHES.split(',').map((s) => s.trim()).filter(Boolean);
-    }
-    if (process.env.AUTH_SALES_PASSWORDS) {
-      return process.env.AUTH_SALES_PASSWORDS.split(',')
+      hashes = process.env.AUTH_SALES_PASSWORD_HASHES.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (process.env.AUTH_SALES_PASSWORDS) {
+      hashes = process.env.AUTH_SALES_PASSWORDS.split(',')
         .map((s) => s.trim())
         .filter(Boolean)
         .map((pw) => bcrypt.hashSync(pw, 10));
+    } else {
+      hashes = DEFAULT_SALES_HASHES;
     }
-    return DEFAULT_SALES_HASHES;
   }
 
-  return [];
+  if (hashes.length > 0) {
+    cachedEnvRoleHashes.set(role, hashes);
+  }
+  return hashes;
 }
 
-function verifyPasswordAgainstHashes(password, hashes) {
-  return hashes.some((hash) => {
+async function verifyPasswordAgainstHashes(password, hashes) {
+  if (!Array.isArray(hashes) || hashes.length === 0) return false;
+  for (const hash of hashes) {
     try {
-      return bcrypt.compareSync(password, hash);
+      if (await bcrypt.compare(password, hash)) {
+        return true;
+      }
     } catch {
-      return false;
+      // Ignore malformed hash entries
     }
-  });
+  }
+  return false;
 }
 
 function getRateLimitKey(clientIp, identifier) {
@@ -304,7 +315,7 @@ export async function handleAuthRequest({ url, method, headers = {}, body = {}, 
 
     if (profile) {
       const roleHashes = getHashesForRole(profile.role);
-      const isValid = verifyPasswordAgainstHashes(password, roleHashes);
+      const isValid = await verifyPasswordAgainstHashes(password, roleHashes);
 
       if (!isValid) {
         recordFailedAttempt(rateKey);
@@ -353,9 +364,9 @@ export async function handleAuthRequest({ url, method, headers = {}, body = {}, 
       const targetUri = process.env.MONGO_URI || process.env.MONGODB_URI;
       if (targetUri) {
         await connectDB(targetUri);
-        const dbUser = await User.findOne({ email: identifier }).lean();
+        const dbUser = await User.findOne({ email: identifier }).select('+password').lean();
         if (dbUser && dbUser.password) {
-          const matches = bcrypt.compareSync(password, dbUser.password);
+          const matches = await bcrypt.compare(password, dbUser.password);
           if (matches) {
             clearRateLimit(rateKey);
             const safeDbUser = {

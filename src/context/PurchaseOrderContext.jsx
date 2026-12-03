@@ -100,20 +100,7 @@ export const PurchaseOrderProvider = ({ children }) => {
     rejectApprovalRequest 
   } = useDb();
 
-  const [purchaseOrders, setPurchaseOrders] = useState(() => {
-    const saved = localStorage.getItem('kashi_nath_steel_purchase_orders_v3');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed;
-        }
-      } catch (e) {
-        console.error('Error loading purchase orders:', e);
-      }
-    }
-    return INITIAL_PURCHASE_ORDERS;
-  });
+  const [purchaseOrders, setPurchaseOrders] = useState([]);
 
   // Synchronize purchase orders directly with MongoDB Atlas whenever latestDbData updates
   useEffect(() => {
@@ -125,10 +112,6 @@ export const PurchaseOrderProvider = ({ children }) => {
       })));
     }
   }, [latestDbData]);
-
-  useEffect(() => {
-    localStorage.setItem('kashi_nath_steel_purchase_orders_v3', JSON.stringify(purchaseOrders));
-  }, [purchaseOrders]);
 
   // Issue new Purchase Order (expires on last day of next month for SAIL/JSW, month-end for others)
   const createPurchaseOrder = (poData) => {

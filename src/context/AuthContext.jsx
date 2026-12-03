@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { USERS } from '../utils/mockData';
 import { apiUrl, AUTH_TOKEN_STORAGE_KEY, getAuthHeaders, getStoredAuthToken, safeFetchJson } from '../utils/api';
+import { clearUrlRouteState } from '../utils/navigation';
 
 const AuthContext = createContext();
 
@@ -32,7 +33,7 @@ export const PERMISSIONS = {
   PRINT_INVOICE: ['Admin', 'Purchase', 'Sales', 'Manager', 'Worker', 'Inventory Manager', 'Sales Staff', 'Viewer'],
 
   // Purchase Order & Planning permissions
-  VIEW_PURCHASE_ORDERS: ['Admin', 'Purchase', 'Sales', 'Manager', 'Worker', 'Inventory Manager', 'Sales Staff', 'Viewer'],
+  VIEW_PURCHASE_ORDERS: ['Admin', 'Purchase', 'Manager', 'Inventory Manager'], // Admin and Purchase roles only
   CREATE_PURCHASE_ORDER: ['Admin', 'Purchase', 'Manager', 'Inventory Manager'], // Purchase creates POs for Admin approval!
   APPROVE_PURCHASE_ORDER: ['Admin'],
   RECEIVE_PO_STOCK: ['Admin', 'Purchase', 'Manager', 'Inventory Manager'], // Admin directly; Purchase submits for Admin approval
@@ -119,8 +120,14 @@ export const AuthProvider = ({ children }) => {
     }
   }, [isAuthenticated]);
 
+  const justLoggedInRef = useRef(false);
+
   useEffect(() => {
     if (!isAuthenticated) return;
+    if (justLoggedInRef.current) {
+      justLoggedInRef.current = false;
+      return;
+    }
     const token = getStoredAuthToken();
     if (!token) {
       setIsAuthenticated(false);
@@ -131,11 +138,21 @@ export const AuthProvider = ({ children }) => {
       method: 'GET',
       headers: getAuthHeaders(),
     })
-      .then((res) => {
+      .then(async (res) => {
         if (res.status === 401) {
           localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
           localStorage.removeItem('inventory_app_is_authenticated_v1');
+          localStorage.removeItem('inventory_app_user');
+          try {
+            sessionStorage.clear();
+          } catch {}
+          clearUrlRouteState();
           setIsAuthenticated(false);
+        } else if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.authenticated && data?.user) {
+            setCurrentUser(data.user);
+          }
         }
       })
       .catch(() => {
@@ -191,6 +208,7 @@ export const AuthProvider = ({ children }) => {
       }
 
       localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, data.token);
+      justLoggedInRef.current = true;
       setCurrentUser(data.user);
       setIsAuthenticated(true);
       return { success: true, message: data.message || 'Login successful.', user: data.user, token: data.token };
@@ -240,6 +258,7 @@ export const AuthProvider = ({ children }) => {
         };
         const token = `knspl-session-${Date.now()}.${btoa(JSON.stringify(sessionUser))}`;
         localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+        justLoggedInRef.current = true;
         setCurrentUser(sessionUser);
         setIsAuthenticated(true);
         return {
@@ -262,6 +281,11 @@ export const AuthProvider = ({ children }) => {
     setIsAuthenticated(false);
     localStorage.removeItem('inventory_app_is_authenticated_v1');
     localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    localStorage.removeItem('inventory_app_user');
+    try {
+      sessionStorage.clear();
+    } catch {}
+    clearUrlRouteState();
     fetch(apiUrl('/api/auth/logout'), { method: 'POST' }).catch(() => {});
   };
 
@@ -301,6 +325,7 @@ export const AuthProvider = ({ children }) => {
   const canViewFinancials = hasPermission('VIEW_FINANCIAL_ANALYTICS');
   const canDownloadPdf = hasPermission('DOWNLOAD_PDF');
   const canAccessRejectedOrders = hasPermission('VIEW_REJECTED_ORDERS');
+  const canViewPurchaseOrders = isAdmin || isPurchase;
 
   return (
     <AuthContext.Provider value={{ 
@@ -336,6 +361,7 @@ export const AuthProvider = ({ children }) => {
       canViewFinancials,
       canDownloadPdf,
       canAccessRejectedOrders,
+      canViewPurchaseOrders,
       accessRestrictedNotice,
       showAccessRestricted,
       hideAccessRestricted

@@ -37,118 +37,30 @@ export const InventoryProvider = ({ children }) => {
     approveApprovalRequest, 
     rejectApprovalRequest 
   } = useDb();
-  const [products, setProducts] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_products_v4');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && !parsed.some(p => p.sku && p.sku.startsWith('ELEC-'))) {
-          return parsed
-            .filter(p => {
-              // Automatically remove any depleted coils from active stock
-              if (isCoilProduct(p)) {
-                return (parseFloat(p.quantity) || 0) > 0;
-              }
-              return (parseFloat(p.quantity) || 0) >= 0;
-            })
-            .map(p => ({
-              ...p,
-              quantity: Math.max(0, parseFloat(p.quantity) || 0),
-              minThreshold: p.minThreshold || 5
-            }));
-        }
-      } catch (e) {}
-    }
-    return INITIAL_PRODUCTS
-      .filter(p => !isCoilProduct(p) || (parseFloat(p.quantity) || 0) > 0)
-      .map(p => ({
-        ...p,
-        quantity: Math.max(0, parseFloat(p.quantity) || 0),
-        minThreshold: 5
-      }));
-  });
-
-  const [archivedCoils, setArchivedCoils] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_archived_coils_v1');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  const [categories, setCategories] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_categories_v4');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && (parsed.includes('Electronics') || parsed.includes('Long Products'))) {
-          return INITIAL_CATEGORIES;
-        }
-        return Array.isArray(parsed)
-          ? (parsed.includes('Scrap') ? parsed : [...parsed, 'Scrap'])
-          : INITIAL_CATEGORIES;
-      } catch (e) {}
-    }
-    return INITIAL_CATEGORIES;
-  });
-
-  const [inwardLogs, setInwardLogs] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_inward_logs_v4');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  // ── FULLY PROCESSED COILS DATABASE (Requirement 5) ───────────────────────────
-  const [processedCoils, setProcessedCoils] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_fully_processed_coils_v1');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          // Strictly retain real user coils; filter out any legacy mock coils
-          return parsed.filter(c => !String(c.id || '').startsWith('proc-coil-'));
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  // ── DAILY PRODUCTION AUDIT LOGS (Requirements 3 & 4) ─────────────────────────
-  const [dailyProductionLogs, setDailyProductionLogs] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_daily_production_logs_v1');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          // Strictly retain real user production logs; filter out any legacy mock logs
-          return parsed.filter(l => !String(l.id || '').startsWith('prod-log-'));
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_products_v4', JSON.stringify(products));
-  }, [products]);
+  const [products, setProducts] = useState([]);
+  const [archivedCoils, setArchivedCoils] = useState([]);
+  const [categories, setCategories] = useState(() => INITIAL_CATEGORIES);
+  const [inwardLogs, setInwardLogs] = useState([]);
+  const [processedCoils, setProcessedCoils] = useState([]);
+  const [dailyProductionLogs, setDailyProductionLogs] = useState([]);
 
   // Synchronize state directly with MongoDB Atlas whenever latestDbData updates
   useEffect(() => {
     if (!latestDbData || !latestDbData.isConnected) return;
     if (Array.isArray(latestDbData.products)) {
-      setProducts(latestDbData.products.map(p => ({
+      const normalizedProducts = latestDbData.products.map(p => ({
         ...p,
         id: p.sku || p._id || p.id,
         quantity: Math.max(0, parseFloat(p.quantity) || 0),
         minThreshold: p.minThreshold || 5,
-      })));
+      }));
+      setProducts(normalizedProducts);
+      setArchivedCoils(
+        normalizedProducts.filter(p => p.isArchived || (isCoilProduct(p) && (parseFloat(p.quantity) || 0) <= 0))
+      );
+      setProcessedCoils(
+        normalizedProducts.filter(p => p.isProcessed || p.status === 'Processed')
+      );
     }
     if (Array.isArray(latestDbData.inwardLogs)) {
       setInwardLogs(latestDbData.inwardLogs);
@@ -157,26 +69,6 @@ export const InventoryProvider = ({ children }) => {
       setDailyProductionLogs(latestDbData.productionLogs);
     }
   }, [latestDbData]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_archived_coils_v1', JSON.stringify(archivedCoils));
-  }, [archivedCoils]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_categories_v4', JSON.stringify(categories));
-  }, [categories]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_inward_logs_v4', JSON.stringify(inwardLogs));
-  }, [inwardLogs]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_fully_processed_coils_v1', JSON.stringify(processedCoils));
-  }, [processedCoils]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_daily_production_logs_v1', JSON.stringify(dailyProductionLogs));
-  }, [dailyProductionLogs]);
 
   // ── PENDING INWARD APPROVAL REQUESTS (MongoDB-Backed via approvalQueue) ───────
   const pendingInwards = React.useMemo(() => {

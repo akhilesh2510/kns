@@ -1,9 +1,14 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { apiUrl, getAuthHeaders, safeFetchJson } from '../utils/api';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { apiUrl, getAuthHeaders, getStoredAuthToken, safeFetchJson } from '../utils/api';
+import { useAuth } from './AuthContext';
 
 const DbContext = createContext(null);
 
 export const DbProvider = ({ children }) => {
+  const { isAuthenticated, currentUser } = useAuth();
+  const inFlightDbFetchRef = useRef(null);
+  const inFlightRejectedFetchRef = useRef(null);
+  const inFlightApprovalFetchRef = useRef(null);
   // Stored MongoDB URI (fallback or env)
   const [dbUri, setDbUri] = useState(() => {
     return localStorage.getItem('inventory_app_mongodb_uri') || '';
@@ -20,14 +25,7 @@ export const DbProvider = ({ children }) => {
   });
 
   // Map of items confirmed in MongoDB: { [identifier]: { isInDb: boolean, docId: string, timestamp: string } }
-  const [dbSyncedMap, setDbSyncedMap] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inventory_app_db_synced_items_v1');
-      return saved ? JSON.parse(saved) : {};
-    } catch (e) {
-      return {};
-    }
-  });
+  const [dbSyncedMap, setDbSyncedMap] = useState({});
 
   // DB Counts reported by MongoDB
   const [dbCounts, setDbCounts] = useState({
@@ -37,20 +35,14 @@ export const DbProvider = ({ children }) => {
     approvalQueue: 0,
   });
 
-  // Dedicated MongoDB-backed Approval Queue & Rejected Orders state
+  // Dedicated MongoDB-backed Approval Queue, Rejected Orders, & Audit Logs state
   const [approvalQueue, setApprovalQueue] = useState([]);
   const [rejectedOrders, setRejectedOrders] = useState([]);
   const [latestDbData, setLatestDbData] = useState(null);
+  const [auditLogs, setAuditLogs] = useState([]);
 
-  // Live database activity logs
-  const [dbLogs, setDbLogs] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inventory_app_db_logs_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  // Transient UI activity logs (mirrors backend auditLogs)
+  const [dbLogs, setDbLogs] = useState([]);
 
   // UI Toast
   const [activeToast, setActiveToast] = useState(null);
@@ -61,14 +53,6 @@ export const DbProvider = ({ children }) => {
   // Sync mode: 'LIVE_DB' | 'LOCAL_OFFLINE'
   const [dataMode, setDataMode] = useState('LIVE_DB');
 
-  useEffect(() => {
-    localStorage.setItem('inventory_app_db_synced_items_v1', JSON.stringify(dbSyncedMap));
-  }, [dbSyncedMap]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_db_logs_v1', JSON.stringify(dbLogs.slice(0, 100)));
-  }, [dbLogs]);
-
   const showToast = useCallback((toastData) => {
     const id = `toast-${Date.now()}`;
     setActiveToast({ id, ...toastData });
@@ -77,78 +61,138 @@ export const DbProvider = ({ children }) => {
     }, 4500);
   }, []);
 
-  // Fetch full data directly from MongoDB
+  // Fetch full data directly from MongoDB (authenticated sessions only, deduplicated)
   const fetchDbData = useCallback(async () => {
+    if (!isAuthenticated || !getStoredAuthToken()) {
+      return null;
+    }
+    if (inFlightDbFetchRef.current) {
+      return inFlightDbFetchRef.current;
+    }
+
+    const requestPromise = (async () => {
+      try {
+        const { res, data } = await safeFetchJson(apiUrl('/api/db/data'), {
+          headers: getAuthHeaders(),
+        });
+        if (res.ok && data) {
+          if (data.isConnected) {
+            setDbStatus({
+              isConfigured: true,
+              isConnected: true,
+              dbName: data.dbName || 'KNSPL',
+              host: 'MongoDB Atlas',
+              message: `Connected to MongoDB Atlas (${data.dbName || 'KNSPL'})`,
+            });
+            setDbCounts(data.counts || { products: 0, orders: 0, purchaseOrders: 0, approvalQueue: 0, rejectedOrders: 0 });
+            setApprovalQueue(data.approvalQueue || []);
+            if (Array.isArray(data.rejectedOrders)) {
+              setRejectedOrders(data.rejectedOrders);
+            }
+
+            // Build confirmed in-db map from actual database documents
+            const confirmedMap = {};
+            (data.products || []).forEach((p) => {
+              if (p.sku) confirmedMap[p.sku] = { isInDb: true, docId: p._id, collection: 'products' };
+              if (p.coilNo) confirmedMap[p.coilNo] = { isInDb: true, docId: p._id, collection: 'products' };
+            });
+            (data.orders || []).forEach((o) => {
+              const key = o.orderId || o.id;
+              if (key) confirmedMap[key] = { isInDb: true, docId: o._id, collection: 'orders' };
+            });
+            (data.purchaseOrders || []).forEach((po) => {
+              const key = po.poNumber || po.id;
+              if (key) confirmedMap[key] = { isInDb: true, docId: po._id, collection: 'purchaseorders' };
+            });
+
+            setDbSyncedMap(confirmedMap);
+            setLatestDbData(data);
+            return data;
+          } else {
+            setDbStatus((prev) => ({
+              ...prev,
+              isConnected: false,
+              message: data.message || 'MongoDB not reachable',
+            }));
+          }
+        }
+      } catch (err) {
+        setDbStatus((prev) => ({
+          ...prev,
+          isConnected: false,
+          message: 'Offline / local mode',
+        }));
+      } finally {
+        inFlightDbFetchRef.current = null;
+      }
+      return null;
+    })();
+
+    inFlightDbFetchRef.current = requestPromise;
+    return requestPromise;
+  }, [isAuthenticated]);
+
+  // ── AUDIT LOGS METHODS (MongoDB-Backed) ────────────────────────────────────
+  const fetchAuditLogs = useCallback(async () => {
+    if (!getStoredAuthToken()) return [];
     try {
-      const { res, data } = await safeFetchJson(apiUrl('/api/db/data'), {
+      const { res, data } = await safeFetchJson(apiUrl('/api/db/audit-logs'), {
         headers: getAuthHeaders(),
       });
-      if (res.ok && data) {
-        if (data.isConnected) {
-          setDbStatus({
-            isConfigured: true,
-            isConnected: true,
-            dbName: data.dbName || 'KNSPL',
-            host: 'MongoDB Atlas',
-            message: `Connected to MongoDB Atlas (${data.dbName || 'KNSPL'})`,
-          });
-          setDbCounts(data.counts || { products: 0, orders: 0, purchaseOrders: 0, approvalQueue: 0, rejectedOrders: 0 });
-          setApprovalQueue(data.approvalQueue || []);
-          if (Array.isArray(data.rejectedOrders)) {
-            setRejectedOrders(data.rejectedOrders);
-          }
-
-          // Build confirmed in-db map from actual database documents
-          const confirmedMap = {};
-          (data.products || []).forEach((p) => {
-            if (p.sku) confirmedMap[p.sku] = { isInDb: true, docId: p._id, collection: 'products' };
-            if (p.coilNo) confirmedMap[p.coilNo] = { isInDb: true, docId: p._id, collection: 'products' };
-          });
-          (data.orders || []).forEach((o) => {
-            const key = o.orderId || o.id;
-            if (key) confirmedMap[key] = { isInDb: true, docId: o._id, collection: 'orders' };
-          });
-          (data.purchaseOrders || []).forEach((po) => {
-            const key = po.poNumber || po.id;
-            if (key) confirmedMap[key] = { isInDb: true, docId: po._id, collection: 'purchaseorders' };
-          });
-
-          setDbSyncedMap(confirmedMap);
-          setLatestDbData(data);
-          return data;
-        } else {
-          setDbStatus((prev) => ({
-            ...prev,
-            isConnected: false,
-            message: data.message || 'MongoDB not reachable',
-          }));
-        }
+      if (res.ok && data?.success && Array.isArray(data.auditLogs)) {
+        setAuditLogs(data.auditLogs);
+        // Map into dbLogs shape for backwards compatibility in DbStatusModal
+        setDbLogs(
+          data.auditLogs.map((a) => ({
+            id: a.auditId || a._id,
+            timestamp: a.timestamp || a.createdAt,
+            entity: a.entityType,
+            operation: a.action === 'CREATE' ? 'INSERT' : a.action === 'DELETE' ? 'DELETE' : a.action === 'UPDATE' ? 'UPDATE' : a.action,
+            action: a.action,
+            identifier: a.entityId,
+            name: a.entityId,
+            status: 'CONFIRMED_IN_DB',
+            isInDb: true,
+            collection: a.entityType,
+            performedBy: a.performedBy,
+            beforeValues: a.beforeValues,
+            afterValues: a.afterValues,
+            relatedIds: a.relatedIds,
+            remarks: a.remarks,
+            message: a.remarks || `${a.action} on ${a.entityType} (${a.entityId}) by ${a.performedBy?.name || a.performedBy?.role || 'User'}`,
+          }))
+        );
+        return data.auditLogs;
       }
-    } catch (err) {
-      setDbStatus((prev) => ({
-        ...prev,
-        isConnected: false,
-        message: 'Offline / local mode',
-      }));
+    } catch (e) {
+      console.warn('[DbContext] Failed to fetch audit logs:', e.message);
     }
-    return null;
+    return [];
   }, []);
 
   // ── APPROVAL QUEUE METHODS (MongoDB-Backed) ────────────────────────────────
   const fetchApprovalQueue = useCallback(async () => {
-    try {
-      const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue'), {
-        headers: getAuthHeaders(),
-      });
-      if (res.ok && data?.success) {
-        setApprovalQueue(data.requests || []);
-        return data.requests || [];
+    if (!isAuthenticated || !getStoredAuthToken()) return [];
+    if (inFlightApprovalFetchRef.current) return inFlightApprovalFetchRef.current;
+
+    const promise = (async () => {
+      try {
+        const { res, data } = await safeFetchJson(apiUrl('/api/db/approval-queue'), {
+          headers: getAuthHeaders(),
+        });
+        if (res.ok && data?.success) {
+          setApprovalQueue(data.requests || []);
+          return data.requests || [];
+        }
+        throw new Error(data?.message || `Failed to fetch approval queue (HTTP ${res.status})`);
+      } finally {
+        inFlightApprovalFetchRef.current = null;
       }
-    } catch (e) {
-      console.warn('[DbContext] Failed to fetch approval queue:', e.message);
-    }
-    return [];
-  }, []);
+    })();
+
+    inFlightApprovalFetchRef.current = promise;
+    return promise;
+  }, [isAuthenticated]);
 
   const submitApprovalRequest = useCallback(async (payload) => {
     try {
@@ -252,19 +296,27 @@ export const DbProvider = ({ children }) => {
 
   // ── REJECTED ORDERS QUEUE METHODS (MongoDB-Backed) ────────────────────────
   const fetchRejectedOrders = useCallback(async () => {
-    try {
-      const { res, data } = await safeFetchJson(apiUrl('/api/db/rejected-orders'), {
-        headers: getAuthHeaders(),
-      });
-      if (res.ok && data?.success) {
-        setRejectedOrders(data.rejectedOrders || []);
-        return data.rejectedOrders || [];
+    if (!isAuthenticated || !getStoredAuthToken()) return [];
+    if (inFlightRejectedFetchRef.current) return inFlightRejectedFetchRef.current;
+
+    const promise = (async () => {
+      try {
+        const { res, data } = await safeFetchJson(apiUrl('/api/db/rejected-orders'), {
+          headers: getAuthHeaders(),
+        });
+        if (res.ok && data?.success) {
+          setRejectedOrders(data.rejectedOrders || []);
+          return data.rejectedOrders || [];
+        }
+        throw new Error(data?.message || `Failed to fetch rejected requests (HTTP ${res.status})`);
+      } finally {
+        inFlightRejectedFetchRef.current = null;
       }
-    } catch (e) {
-      console.warn('[DbContext] Failed to fetch rejected orders:', e.message);
-    }
-    return [];
-  }, []);
+    })();
+
+    inFlightRejectedFetchRef.current = promise;
+    return promise;
+  }, [isAuthenticated]);
 
   const updateRejectedOrder = useCallback(async (rejectedId, updatedOrderData) => {
     try {
@@ -323,8 +375,9 @@ export const DbProvider = ({ children }) => {
     }
   }, [fetchDbData, showToast]);
 
-  // Safe migration of existing pending inward requests from localStorage to MongoDB
+  // Safe migration of existing pending inward requests from localStorage to MongoDB (only after auth)
   useEffect(() => {
+    if (!isAuthenticated || !getStoredAuthToken()) return;
     const migrateLegacyPendingInwards = async () => {
       try {
         const legacyKey = 'kashi_nath_steel_pending_inwards_v1';
@@ -351,11 +404,32 @@ export const DbProvider = ({ children }) => {
       }
     };
     migrateLegacyPendingInwards();
-  }, [fetchDbData]);
+  }, [isAuthenticated, fetchDbData]);
 
+  // Fetch DB data automatically once authenticated; clear sensitive state on logout
   useEffect(() => {
-    fetchDbData();
-  }, [fetchDbData]);
+    if (!isAuthenticated || !getStoredAuthToken()) {
+      setApprovalQueue([]);
+      setRejectedOrders([]);
+      setLatestDbData(null);
+      setAuditLogs([]);
+      setDbLogs([]);
+      setDbSyncedMap({});
+      setDbCounts({ products: 0, orders: 0, purchaseOrders: 0, approvalQueue: 0, rejectedOrders: 0 });
+      return;
+    }
+
+    let cancelled = false;
+    fetchDbData().then(() => {
+      if (!cancelled) {
+        fetchAuditLogs();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, currentUser?.role, fetchDbData, fetchAuditLogs]);
 
   // Push local items to MongoDB
   const syncLocalToDb = async (localData) => {
@@ -477,6 +551,7 @@ export const DbProvider = ({ children }) => {
     let dbMessage = '';
     let docId = null;
     let targetCollection = (entity || 'records').toLowerCase() + 's';
+    let opSucceeded = false;
 
     try {
       if (operation === 'DELETE') {
@@ -490,13 +565,14 @@ export const DbProvider = ({ children }) => {
           }),
         });
 
-        if (res.ok) {
-          const result = await res.json();
+        const result = await res.json().catch(() => ({}));
+        if (res.ok && result.success) {
+          opSucceeded = true;
           isInDb = false;
           dbMessage = result.message || '';
           if (result.collection) targetCollection = result.collection;
         } else {
-          dbMessage = 'API endpoint returned non-200. Removed from local storage only.';
+          dbMessage = result.message || `Delete failed (${res.status}).`;
         }
       } else if (operation === 'UPDATE') {
         const res = await fetch(apiUrl('/api/db/update'), {
@@ -510,14 +586,15 @@ export const DbProvider = ({ children }) => {
           }),
         });
 
-        if (res.ok) {
-          const result = await res.json();
+        const result = await res.json().catch(() => ({}));
+        if (res.ok && result.success) {
+          opSucceeded = true;
           isInDb = Boolean(result.isInDb);
           dbMessage = result.message || '';
           docId = result.docId || null;
           if (result.collection) targetCollection = result.collection;
         } else {
-          dbMessage = 'API endpoint returned non-200. Updated in local storage.';
+          dbMessage = result.message || `Update failed (${res.status}).`;
         }
       } else {
         // Default: INSERT
@@ -531,38 +608,42 @@ export const DbProvider = ({ children }) => {
           }),
         });
 
-        if (res.ok) {
-          const result = await res.json();
+        const result = await res.json().catch(() => ({}));
+        if (res.ok && result.success) {
+          opSucceeded = true;
           isInDb = Boolean(result.isInDb);
           dbMessage = result.message || '';
           docId = result.docId || null;
           if (result.collection) targetCollection = result.collection;
         } else {
-          dbMessage = 'API endpoint returned non-200. Saved in local storage.';
+          dbMessage = result.message || `Insert failed (${res.status}).`;
         }
       }
     } catch (err) {
-      dbMessage = `Error contacting MongoDB: ${err.message}. Retained locally.`;
+      dbMessage = `Error contacting MongoDB: ${err.message}.`;
     }
 
-    const logStatus = operation === 'DELETE' 
-      ? (dbMessage.includes('Successfully deleted') ? 'DELETED_FROM_DB' : 'REMOVED_LOCALLY')
-      : (isInDb ? (operation === 'UPDATE' ? 'UPDATED_IN_DB' : 'INSERTED_IN_DB') : 'SAVED_LOCALLY');
-
-    const logEntry = {
-      id: `db-log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      timestamp: new Date().toISOString(),
-      entity,
-      operation,
-      identifier: key,
-      name: displayName,
-      status: logStatus,
-      isInDb,
-      collection: targetCollection,
-      docId,
-      message: dbMessage,
-      payload,
+    const friendlyEntities = {
+      PurchaseOrder: 'Purchase Order',
+      Product: 'Inventory Item',
+      Order: 'Customer Order',
+      PlanJob: 'Production Plan',
+      Job: 'Production Job',
     };
+    const entityLabel = friendlyEntities[entity] || entity;
+
+    if (!opSucceeded) {
+      showToast({
+        type: 'error',
+        title: `${entityLabel} Save Failed`,
+        message: dbMessage || 'Database write failed. No changes were saved.',
+      });
+      return { success: false, isInDb: false, entity, operation, identifier: key, message: dbMessage };
+    }
+
+    const logStatus = operation === 'DELETE'
+      ? 'DELETED_FROM_DB'
+      : (operation === 'UPDATE' ? 'UPDATED_IN_DB' : 'INSERTED_IN_DB');
 
     setDbSyncedMap((prev) => {
       const next = { ...prev };
@@ -579,41 +660,41 @@ export const DbProvider = ({ children }) => {
       return next;
     });
 
-    setDbLogs((prev) => [logEntry, ...prev]);
-
-    const friendlyEntities = {
-      PurchaseOrder: 'Purchase Order',
-      Product: 'Inventory Item',
-      Order: 'Customer Order',
-      PlanJob: 'Production Plan',
-      Job: 'Production Job',
-    };
-    const entityLabel = friendlyEntities[entity] || entity;
-
     if (operation === 'DELETE') {
       showToast({
         type: 'delete',
         title: `${entityLabel} Deleted`,
         message: `${displayName} was removed successfully.`,
       });
-      fetchDbData();
     } else if (operation === 'UPDATE') {
       showToast({
         type: 'update',
         title: `${entityLabel} Updated`,
         message: `${displayName} was updated successfully.`,
       });
-      fetchDbData();
     } else {
       showToast({
         type: 'create',
         title: `${entityLabel} Saved`,
         message: `${displayName} was saved successfully.`,
       });
-      fetchDbData();
     }
 
-    return logEntry;
+    await fetchDbData();
+    await fetchAuditLogs();
+
+    return {
+      success: true,
+      entity,
+      operation,
+      identifier: key,
+      name: displayName,
+      status: logStatus,
+      isInDb,
+      collection: targetCollection,
+      docId,
+      message: dbMessage,
+    };
   };
 
   const isItemInDb = (identifier) => {
@@ -627,12 +708,12 @@ export const DbProvider = ({ children }) => {
   };
 
   const clearDbLogs = () => {
-    setDbLogs([]);
-    localStorage.removeItem('inventory_app_db_logs_v1');
+    // Preserve persisted audit history in MongoDB; refresh from backend
+    fetchAuditLogs();
     showToast({
       type: 'info',
-      title: 'Logs Cleared',
-      message: 'All activity logs have been cleared.',
+      title: 'Audit Trail Refreshed',
+      message: 'Historical audit records are preserved in MongoDB.',
     });
   };
 
@@ -717,6 +798,8 @@ export const DbProvider = ({ children }) => {
         dbStatus,
         dbCounts,
         dbLogs,
+        auditLogs,
+        fetchAuditLogs,
         dbSyncedMap,
         activeToast,
         setActiveToast,

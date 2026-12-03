@@ -50,24 +50,27 @@ export const generateInventoryPDF = (products, options = {}) => {
       }
     }
 
-    let sizeDisplay = p.size || '3.0*1250';
-    sizeDisplay = sizeDisplay.replace(/mm/gi, '').replace(/\s*x\s*/gi, '*').replace(/\*\s*C/gi, '').trim();
+    let sizeDisplay = p.size || (p.thickness && p.width ? `${p.thickness}*${p.width}${p.length && p.length !== 'Continuous' ? `*${p.length}` : ''}` : '-');
+    sizeDisplay = sizeDisplay.replace(/mm/gi, '').replace(/\s*[x×]\s*/gi, '*').replace(/\*\s*C/gi, '').trim();
 
-    let itemDisplay = p.category === 'Coils' ? 'HR COIL' : p.name.toUpperCase();
-    if (p.name.toUpperCase().includes('HRPO')) itemDisplay = 'HRPO COIL';
-    else if (p.name.toUpperCase().includes('COLD ROLLED') || p.name.toUpperCase().includes('CR')) itemDisplay = 'CR COIL';
-    else if (p.name.toUpperCase().includes('GALVANIZED') || p.name.toUpperCase().includes('GP')) itemDisplay = 'GP COIL';
-    else if (p.name.toUpperCase().includes('GPSP')) itemDisplay = 'GPSP COIL';
-    else if (p.name.toUpperCase().includes('GL')) itemDisplay = 'GL COIL';
-    else if (p.category === 'Sheets') itemDisplay = 'SHEET';
+    const matUpper = String(p.materialType || p.name || '').toUpperCase();
+    let itemDisplay = p.materialType ? String(p.materialType).toUpperCase() : (p.category === 'Coils' ? 'HR COIL' : (p.name || 'ITEM').toUpperCase());
+    if (matUpper.includes('CHEQUERED')) itemDisplay = 'CHEQUERED HR COIL';
+    else if (matUpper.includes('HRPO')) itemDisplay = 'HRPO COIL';
+    else if (matUpper.includes('CRCA') || matUpper.includes('COLD ROLLED')) itemDisplay = p.category === 'Sheets' ? 'CRCA SHEET' : 'CR COIL';
+    else if (matUpper.includes('GPSP')) itemDisplay = 'GPSP COIL';
+    else if (matUpper.includes('GALVANIZED') || matUpper.includes('GP')) itemDisplay = p.category === 'Sheets' ? 'GP SHEET' : 'GP COIL';
+    else if (matUpper.includes('GALVALUME') || matUpper.includes('GL')) itemDisplay = 'GL COIL';
+    else if (p.category === 'Sheets' && !matUpper.includes('SHEET')) itemDisplay = `${itemDisplay} SHEET`;
     else if (p.category === 'Slit Coils') itemDisplay = 'SLIT COIL';
+    else if (p.category === 'Scrap') itemDisplay = 'SCRAP';
 
-    let gradeDisplay = (p.grade || 'E-250').replace('IS 2062 ', '').replace('IS 10578 ', '').replace('IS 513 ', '');
+    const gradeDisplay = p.grade ? String(p.grade) : '-';
     const chWt = parseFloat(p.quantity || 0).toFixed(3);
     const dWt = p.deductedWeight ? parseFloat(p.deductedWeight).toFixed(3) : '0.000';
-    const remarks = p.remarks || (p.quantity > 0 ? 'TC OK' : 'SOLD');
-    const rate = Math.round(p.unitPrice || 59000);
-    const supplier = (p.supplier || 'VIKAS STEELS').toUpperCase();
+    const remarks = p.remarks || (parseFloat(p.quantity || 0) > 0 ? 'IN STOCK' : 'DEPLETED');
+    const rate = p.unitPrice !== undefined && p.unitPrice !== null ? Math.round(parseFloat(p.unitPrice) || 0) : 0;
+    const supplier = (p.supplier || '-').toUpperCase();
 
     return [
       dateDisplay,
@@ -83,13 +86,16 @@ export const generateInventoryPDF = (products, options = {}) => {
     ];
   };
 
-  const coilsList = products.filter(p => p.category === 'Coils' || (p.coilNo && !p.name.toUpperCase().includes('SHEET')));
-  const sheetsList = products.filter(p => p.category === 'Sheets' || p.category === 'Slit Coils' || p.name.toUpperCase().includes('SHEET'));
+  const coilsList = (products || []).filter(p => p.category === 'Coils' || (p.coilNo && p.category !== 'Sheets' && p.category !== 'Slit Coils' && p.category !== 'Scrap' && !String(p.name || '').toUpperCase().includes('SHEET')));
+  const sheetsList = (products || []).filter(p => p.category === 'Sheets' || p.category === 'Slit Coils' || p.category === 'Scrap' || String(p.name || '').toUpperCase().includes('SHEET'));
 
-  const totalCoilChWt = coilsList.reduce((s, p) => s + (parseFloat(p.quantity) || 0), 0);
-  const totalCoilDWt = coilsList.reduce((s, p) => s + (parseFloat(p.deductedWeight) || 0), 0);
-  const totalSheetChWt = sheetsList.reduce((s, p) => s + (parseFloat(p.quantity) || 0), 0);
-  const totalSheetDWt = sheetsList.reduce((s, p) => s + (parseFloat(p.deductedWeight) || 0), 0);
+  const visibleCoils = filter === 'sheets' ? [] : coilsList;
+  const visibleSheets = filter === 'coils' ? [] : sheetsList;
+
+  const totalCoilChWt = visibleCoils.reduce((s, p) => s + (parseFloat(p.quantity) || 0), 0);
+  const totalCoilDWt = visibleCoils.reduce((s, p) => s + (parseFloat(p.deductedWeight) || 0), 0);
+  const totalSheetChWt = visibleSheets.reduce((s, p) => s + (parseFloat(p.quantity) || 0), 0);
+  const totalSheetDWt = visibleSheets.reduce((s, p) => s + (parseFloat(p.deductedWeight) || 0), 0);
   const grandTotalStockMT = totalCoilChWt + totalSheetChWt;
 
   // PAGE 1: MASTER COILS STOCK INVENTORY REPORT
@@ -201,24 +207,7 @@ export const generateInventoryPDF = (products, options = {}) => {
  * Renders separate sections & totals for CTL Cutting Production and Slitting Production in the PDF
  */
 export const generateDailyProductionPDF = (passedJobs = []) => {
-  let jobs = passedJobs;
-  if (!jobs || jobs.length === 0) {
-    try {
-      const saved = localStorage.getItem('ispat_steel_planning_jobs_v3');
-      if (saved) jobs = JSON.parse(saved);
-    } catch (e) {
-      console.error('Failed to parse planning jobs from localStorage:', e);
-    }
-  }
-
-  if (!jobs || jobs.length === 0) {
-    jobs = [
-      { id: 'JOB-CTL-001', processingType: 'Cutting', coilNo: 'CL-HR-2026-901', grade: 'IS 2062 E250', thickness: '3.0mm', width: '1250mm', cutLength: '2500mm', outputWeight: 12.500, priority: 'P1 - URGENT', status: 'Completed' },
-      { id: 'JOB-CTL-002', processingType: 'Cutting', coilNo: 'CL-HR-2026-904', grade: 'GPSP 120 GSM', thickness: '2.0mm', width: '1000mm', cutLength: '2000mm', outputWeight: 8.750, priority: 'P2 - NORMAL', status: 'Completed' },
-      { id: 'JOB-SLT-001', processingType: 'Slitting', coilNo: 'CL-CR-2026-902', grade: 'IS 513 CRCA', thickness: '1.2mm', width: '1250mm', slitWidth: '150mm', outputWeight: 9.300, priority: 'P1 - URGENT', status: 'Completed' },
-      { id: 'JOB-SLT-002', processingType: 'Slitting', coilNo: 'CL-GL-2026-905', grade: 'GL AZ-150', thickness: '0.8mm', width: '1220mm', slitWidth: '200mm', outputWeight: 6.450, priority: 'P2 - NORMAL', status: 'Completed' }
-    ];
-  }
+  const jobs = Array.isArray(passedJobs) ? passedJobs : [];
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -235,11 +224,11 @@ export const generateDailyProductionPDF = (passedJobs = []) => {
   doc.setFont('helvetica', 'normal');
   doc.text(`KASHI NATH STEELS Processing Plant  |  Date: ${formatDate(new Date().toISOString())}`, 14, 25);
 
-  const ctlJobs = jobs.filter(j => j.processingType === 'Cutting');
-  const slittingJobs = jobs.filter(j => j.processingType === 'Slitting');
+  const ctlJobs = jobs.filter(j => (j.processingType || '').toLowerCase() !== 'slitting');
+  const slittingJobs = jobs.filter(j => (j.processingType || '').toLowerCase() === 'slitting');
 
-  const ctlWeight = ctlJobs.reduce((s, j) => s + (parseFloat(j.outputWeight) || 0), 0);
-  const slittingWeight = slittingJobs.reduce((s, j) => s + (parseFloat(j.outputWeight) || 0), 0);
+  const ctlWeight = ctlJobs.reduce((s, j) => s + (parseFloat(j.producedWeightMT ?? j.outputWeight ?? j.outputWeightMT) || 0), 0);
+  const slittingWeight = slittingJobs.reduce((s, j) => s + (parseFloat(j.producedWeightMT ?? j.outputWeight ?? j.outputWeightMT) || 0), 0);
   const totalTonnage = ctlWeight + slittingWeight;
 
   // TOP SUMMARY CARDS BOX
@@ -272,13 +261,13 @@ export const generateDailyProductionPDF = (passedJobs = []) => {
 
   const ctlHeaders = ['Job ID', 'Command Ref / Directive', 'Master Coil', 'Steel Grade', 'Sheet Size (Thk x L)', 'Status', 'CTL Production (MT)'];
   const ctlRows = ctlJobs.map(j => [
-    j.id,
-    j.command || 'CMD-DIRECTIVE',
-    j.coilNo || 'CL-HR-RAW',
-    j.grade || 'IS 2062',
-    `${j.thickness || '2.0mm'} x ${j.cutLength || '2500mm'}`,
-    j.status || 'Completed',
-    `${(parseFloat(j.outputWeight) || 0).toFixed(3)} MT`
+    j.id || j.jobId || '-',
+    j.command || '-',
+    j.coilNo || '-',
+    j.grade || '-',
+    `${j.thickness || '-'} x ${j.cutLength || (j.cutSizes?.[0]?.cutLength ? `${j.cutSizes[0].cutLength}mm` : '-')}`,
+    j.status || 'Planned',
+    `${(parseFloat(j.producedWeightMT ?? j.outputWeight ?? j.outputWeightMT) || 0).toFixed(3)} MT`
   ]);
 
   // Add CTL Total Footer Row
@@ -305,13 +294,13 @@ export const generateDailyProductionPDF = (passedJobs = []) => {
 
   const slittingHeaders = ['Job ID', 'Command Ref / Directive', 'Master Coil', 'Steel Grade', 'Slit Size (Thk x W)', 'Status', 'Slitting Production (MT)'];
   const slittingRows = slittingJobs.map(j => [
-    j.id,
-    j.command || 'CMD-DIRECTIVE',
-    j.coilNo || 'CL-CR-RAW',
-    j.grade || 'IS 513',
-    `${j.thickness || '1.2mm'} x ${j.slitWidth || '150mm'}`,
-    j.status || 'Completed',
-    `${(parseFloat(j.outputWeight) || 0).toFixed(3)} MT`
+    j.id || j.jobId || '-',
+    j.command || '-',
+    j.coilNo || '-',
+    j.grade || '-',
+    `${j.thickness || '-'} x ${j.slitWidth || (j.slitSizes?.[0]?.slitWidth ? `${j.slitSizes[0].slitWidth}mm` : '-')}`,
+    j.status || 'Planned',
+    `${(parseFloat(j.producedWeightMT ?? j.outputWeight ?? j.outputWeightMT) || 0).toFixed(3)} MT`
   ]);
 
   // Add Slitting Total Footer Row
@@ -350,13 +339,7 @@ export const generateDailyProductionPDF = (passedJobs = []) => {
  * 3. DAILY DISPATCH PDF REPORT
  */
 export const generateDailyDispatchPDF = (passedOrders = []) => {
-  let orders = passedOrders;
-  if (!orders || orders.length === 0) {
-    try {
-      const saved = localStorage.getItem('kashi_nath_steel_orders_v5') || localStorage.getItem('ispat_steel_orders_v4');
-      if (saved) orders = JSON.parse(saved);
-    } catch (e) {}
-  }
+  const orders = Array.isArray(passedOrders) ? passedOrders : [];
 
   // Flatten into truck dispatch records (each consignment or completed order is a truck trip)
   const dispatchRecords = [];
@@ -465,13 +448,7 @@ export const generateDailyDispatchPDF = (passedOrders = []) => {
  * 4. TOTAL ORDERS FULFILLED PDF REPORT
  */
 export const generateFulfilledOrdersPDF = (passedOrders = []) => {
-  let orders = passedOrders;
-  if (!orders || orders.length === 0) {
-    try {
-      const saved = localStorage.getItem('kashi_nath_steel_orders_v5') || localStorage.getItem('ispat_steel_orders_v4');
-      if (saved) orders = JSON.parse(saved);
-    } catch (e) {}
-  }
+  const orders = Array.isArray(passedOrders) ? passedOrders : [];
 
   const fulfilled = (orders || []).filter(o => o.status === 'Completed' || o.status === 'Dispatched');
 
@@ -547,13 +524,7 @@ export const generateFulfilledOrdersPDF = (passedOrders = []) => {
  * 5. TOTAL DEBTORS & RECEIVABLES PDF REPORT
  */
 export const generateTotalDebtorsPDF = (passedOrders = []) => {
-  let orders = passedOrders;
-  if (!orders || orders.length === 0) {
-    try {
-      const saved = localStorage.getItem('kashi_nath_steel_orders_v5') || localStorage.getItem('ispat_steel_orders_v4');
-      if (saved) orders = JSON.parse(saved);
-    } catch (e) {}
-  }
+  const orders = Array.isArray(passedOrders) ? passedOrders : [];
 
   const debtorsOrders = (orders || []).filter(o => o.status !== 'Cancelled');
 
@@ -1684,10 +1655,10 @@ export const generateDailyUnifiedReportPDF = (reportData = {}) => {
 
   // Compute Daily Totals
   const totalInwardMT = inwardLogs.reduce((s, i) => s + (parseFloat(i.quantityMT) || 0), 0);
-  const totalProducedMT = productionLogs.reduce((s, p) => s + (parseFloat(p.outputWeightMT) || 0), 0);
-  const totalScrapMT = productionLogs.reduce((s, p) => s + (parseFloat(p.scrapMT) || 0), 0);
-  const totalDispatchedMT = dispatchLogs.reduce((s, d) => s + (parseFloat(d.totalMT) || 0), 0);
-  const totalDispatchedValue = dispatchLogs.reduce((s, d) => s + (parseFloat(d.totalValue) || 0), 0);
+  const totalProducedMT = productionLogs.reduce((s, p) => s + (parseFloat(p.producedWeightMT ?? p.outputWeight ?? p.outputWeightMT) || 0), 0);
+  const totalScrapMT = productionLogs.reduce((s, p) => s + (parseFloat(p.wastageMT ?? p.pendingScrapMT ?? p.scrapMT) || 0), 0);
+  const totalDispatchedMT = dispatchLogs.reduce((s, d) => s + (parseFloat(d.consignmentTotalMT ?? d.totalMT) || 0), 0);
+  const totalDispatchedValue = dispatchLogs.reduce((s, d) => s + (parseFloat(d.consignmentTotalValue ?? d.totalValue) || 0), 0);
 
   // Summary Metrics Box
   doc.setFillColor(248, 250, 252);
@@ -1746,17 +1717,23 @@ export const generateDailyUnifiedReportPDF = (reportData = {}) => {
   doc.setTextColor(79, 70, 229);
   doc.text(`2. DAILY FACTORY PRODUCTION LOGS (${productionLogs.length} Completed Jobs)`, 14, curY);
 
-  const prodRows = productionLogs.map(p => [
-    p.jobId || p.command,
-    p.processingType,
-    p.machine || 'Line 1',
-    p.coilNo,
-    `${p.thickness}x${p.width}`,
-    `${(parseFloat(p.inputWeightMT) || 0).toFixed(3)} MT`,
-    `${(parseFloat(p.outputWeightMT) || 0).toFixed(3)} MT`,
-    `${(parseFloat(p.scrapMT) || 0).toFixed(3)} MT`,
-    `${p.yieldPercent || '98.5'}%`
-  ]);
+  const prodRows = productionLogs.map(p => {
+    const inMt = parseFloat(p.usedCoilWeight ?? p.inputWeightMT) || 0;
+    const outMt = parseFloat(p.producedWeightMT ?? p.outputWeight ?? p.outputWeightMT) || 0;
+    const scrapMt = parseFloat(p.wastageMT ?? p.pendingScrapMT ?? p.scrapMT) || 0;
+    const yieldPct = p.yieldPercent || (inMt > 0 ? ((outMt / inMt) * 100).toFixed(1) : '0.0');
+    return [
+      p.id || p.jobId || p.command || '-',
+      p.processingType || '-',
+      p.machine || 'Line 1',
+      p.coilNo || '-',
+      `${p.thickness || '-'}x${p.width || '-'}`,
+      `${inMt.toFixed(3)} MT`,
+      `${outMt.toFixed(3)} MT`,
+      `${scrapMt.toFixed(3)} MT`,
+      `${yieldPct}%`
+    ];
+  });
 
   autoTable(doc, {
     startY: curY + 3,

@@ -1,19 +1,22 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { useOrders } from '../../context/OrderContext';
 import { useDb } from '../../context/DbContext';
 import { useAuth } from '../../context/AuthContext';
-import { getSheetsLedgerStock, saveDeletedLedgerKey } from '../../utils/sheetsLedger';
+import { saveDeletedLedgerKey } from '../../utils/sheetsLedger';
+import { apiUrl, getAuthHeaders, getStoredAuthToken, safeFetchJson } from '../../utils/api';
 import { EditLedgerItemModal } from './EditLedgerItemModal';
-import { Search, AlertCircle, Layers, Scissors, FileSpreadsheet, Trash2, Edit3 } from 'lucide-react';
+import { Search, AlertCircle, Layers, Scissors, FileSpreadsheet, Trash2, Edit3, RefreshCw, Calendar, Loader2 } from 'lucide-react';
+
+const getTodayIstDate = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 
 export const SheetsStockRegister = () => {
-  const { products, inwardLogs, deleteProduct } = useInventory();
-  const { orders = [] } = useOrders();
-  const { showToast } = useDb();
-  const { showAccessRestricted } = useAuth();
+  const { products, deleteProduct } = useInventory();
+  const { showToast, latestDbData } = useDb();
+  const { showAccessRestricted, isAuthenticated } = useAuth();
 
   const [registerTab, setRegisterTab] = useState('Sheets'); // 'Sheets' or 'Slit Coils' or 'All'
+  const [selectedDate, setSelectedDate] = useState(getTodayIstDate);
   const [searchTerm, setSearchTerm] = useState('');
   const [descFilter, setDescFilter] = useState('All');
 
@@ -21,6 +24,38 @@ export const SheetsStockRegister = () => {
   const [appliedDescFilter, setAppliedDescFilter] = useState('All');
   const [editingRow, setEditingRow] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  const [ledgerRows, setLedgerRows] = useState([]);
+  const [dailyTransactions, setDailyTransactions] = useState([]);
+  const [ledgerSummary, setLedgerSummary] = useState(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+
+  const fetchDailyLedger = useCallback(async () => {
+    if (!isAuthenticated || !getStoredAuthToken()) return;
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      const qs = new URLSearchParams({ date: selectedDate, tab: registerTab }).toString();
+      const { res, data } = await safeFetchJson(apiUrl(`/api/db/sheets-ledger?${qs}`), {
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.message || `Failed to load Factory Ledger (HTTP ${res.status})`);
+      }
+      setLedgerRows(Array.isArray(data.rows) ? data.rows : []);
+      setDailyTransactions(Array.isArray(data.transactions) ? data.transactions : []);
+      setLedgerSummary(data.summary || null);
+    } catch (err) {
+      setLoadError(err?.message || 'Unable to load Factory Ledger from server.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [isAuthenticated, selectedDate, registerTab]);
+
+  useEffect(() => {
+    fetchDailyLedger();
+  }, [fetchDailyLedger, latestDbData, refreshKey]);
 
   const handleApplySheetFilters = () => {
     setAppliedSearch(searchTerm);
@@ -34,26 +69,26 @@ export const SheetsStockRegister = () => {
     setAppliedDescFilter('All');
   };
 
-  // Get live ledger rows directly from the centralized sheets ledger module
-  const parsedLedgerRows = getSheetsLedgerStock(products, inwardLogs, orders, registerTab);
+  // Authoritative rows from backend IST daily ledger endpoint
+  const parsedLedgerRows = ledgerRows;
 
   // Filter rows using Applied Search & Filter State
   const filteredRows = parsedLedgerRows.filter(row => {
     const matchesSearch = 
       !appliedSearch ||
-      row.desc.toLowerCase().includes(appliedSearch.toLowerCase()) ||
-      row.thk.includes(appliedSearch) ||
-      row.width.includes(appliedSearch) ||
-      row.length.includes(appliedSearch);
+      String(row.desc || '').toLowerCase().includes(appliedSearch.toLowerCase()) ||
+      String(row.thk || '').includes(appliedSearch) ||
+      String(row.width || '').includes(appliedSearch) ||
+      String(row.length || '').includes(appliedSearch);
 
     const matchesDesc = appliedDescFilter === 'All' || row.desc === appliedDescFilter;
 
     return matchesSearch && matchesDesc;
   });
 
-  // Format today's date DD.MM.YY
-  const today = new Date();
-  const dateStr = `${String(today.getDate()).padStart(2, '0')}.${String(today.getMonth() + 1).padStart(2, '0')}.${String(today.getFullYear()).slice(2)}`;
+  // Format selected IST date as DD.MM.YY
+  const [yyyy, mm, dd] = (selectedDate || getTodayIstDate()).split('-');
+  const dateStr = `${dd}.${mm}.${String(yyyy).slice(2)}`;
 
   return (
     <div className="glass-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -95,8 +130,31 @@ export const SheetsStockRegister = () => {
             All Stock
           </button>
 
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Calendar size={14} color="var(--accent-primary)" />
+            <input
+              type="date"
+              value={selectedDate}
+              max={getTodayIstDate()}
+              onChange={(e) => setSelectedDate(e.target.value || getTodayIstDate())}
+              className="input-field"
+              style={{ padding: '0.28rem 0.5rem', fontSize: '0.76rem', width: 'auto' }}
+              title="Select IST Business Date"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setRefreshKey((k) => k + 1)}
+            disabled={isLoading}
+            className="btn btn-outline"
+            style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', fontWeight: '700', gap: '0.25rem' }}
+          >
+            <RefreshCw size={13} className={isLoading ? 'spin' : ''} /> Refresh
+          </button>
+
           <span className="badge badge-warning" style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}>
-            Date: {dateStr}
+            IST: {dateStr}
           </span>
         </div>
       </div>
@@ -212,7 +270,34 @@ export const SheetsStockRegister = () => {
             </tr>
           </thead>
           <tbody>
-            {filteredRows.length === 0 ? (
+            {isLoading && filteredRows.length === 0 ? (
+              <tr>
+                <td colSpan={registerTab === 'Slit Coils' ? 15 : 16} style={{ textAlign: 'center', padding: '3rem 1rem' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
+                    <Loader2 size={26} className="spin" color="var(--accent-primary)" />
+                    <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>Loading Factory Ledger ({dateStr})...</strong>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Fetching authoritative IST daily transactions from MongoDB.</span>
+                  </div>
+                </td>
+              </tr>
+            ) : loadError ? (
+              <tr>
+                <td colSpan={registerTab === 'Slit Coils' ? 15 : 16} style={{ textAlign: 'center', padding: '3rem 1rem' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
+                    <AlertCircle size={26} color="var(--status-danger-text)" />
+                    <strong style={{ fontSize: '1rem', color: 'var(--status-danger-text)' }}>Failed to Load Factory Ledger</strong>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{loadError}</span>
+                    <button
+                      onClick={() => setRefreshKey((k) => k + 1)}
+                      className="btn btn-primary"
+                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.76rem', marginTop: '0.2rem' }}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ) : filteredRows.length === 0 ? (
               <tr>
                 <td colSpan={registerTab === 'Slit Coils' ? 15 : 16} style={{ textAlign: 'center', padding: '3rem 1rem' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
@@ -398,6 +483,56 @@ export const SheetsStockRegister = () => {
             );
           })()}
         </table>
+      </div>
+
+      {/* Authoritative Daily Transactions for Selected IST Date */}
+      <div style={{ marginTop: '0.5rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.85rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <h4 style={{ margin: 0, fontSize: '0.88rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+            Daily Movements on {dateStr} (IST) — {dailyTransactions.length} {dailyTransactions.length === 1 ? 'Entry' : 'Entries'}
+          </h4>
+          {ledgerSummary && (
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+              Inward/Prod: <strong>{ledgerSummary.totalProductionMT?.toFixed(3)} MT</strong> • Outward/Dispatch: <strong>{ledgerSummary.totalDispatchMT?.toFixed(3)} MT</strong>
+            </span>
+          )}
+        </div>
+        {dailyTransactions.length === 0 ? (
+          <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
+            No inward, production, dispatch, or adjustment transactions recorded on {dateStr} (IST).
+          </p>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="custom-table" style={{ width: '100%', fontSize: '0.76rem', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ backgroundColor: 'var(--bg-surface-elevated)', color: 'var(--text-secondary)' }}>
+                  <th style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'left' }}>Time (IST)</th>
+                  <th style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'left' }}>Type</th>
+                  <th style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'left' }}>Description</th>
+                  <th style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'left' }}>Size</th>
+                  <th style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'right' }}>Weight (MT)</th>
+                  <th style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'left' }}>Reference / Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dailyTransactions.map((tx) => (
+                  <tr key={tx.id}>
+                    <td style={{ border: '1px solid var(--border-color)', padding: '0.4rem' }}>
+                      {new Date(tx.timestamp).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
+                    </td>
+                    <td style={{ border: '1px solid var(--border-color)', padding: '0.4rem', fontWeight: '700' }}>{tx.type}</td>
+                    <td style={{ border: '1px solid var(--border-color)', padding: '0.4rem' }}>{tx.desc}</td>
+                    <td style={{ border: '1px solid var(--border-color)', padding: '0.4rem' }}>{tx.size}</td>
+                    <td style={{ border: '1px solid var(--border-color)', padding: '0.4rem', textAlign: 'right', fontWeight: '700' }}>{Number(tx.weightMT || 0).toFixed(3)}</td>
+                    <td style={{ border: '1px solid var(--border-color)', padding: '0.4rem', color: 'var(--text-secondary)' }}>
+                      {tx.referenceId ? `[${tx.referenceId}] ` : ''}{tx.notes}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Edit Sheet Ledger Item Modal */}

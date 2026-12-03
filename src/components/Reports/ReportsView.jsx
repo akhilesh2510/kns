@@ -179,7 +179,7 @@ export const ReportsView = () => {
 
   // ── TAB 6: DAILY OPERATIONS AUDIT REPORT ──────────────────────────────────────
   const todayStr = new Date().toISOString().split('T')[0];
-  const [selectedDate, setSelectedDate] = useState('2026-09-24');
+  const [selectedDate, setSelectedDate] = useState(todayStr);
   const [dailyViewSection, setDailyViewSection] = useState('dispatches'); // 'dispatches' | 'production' | 'inward'
 
   const isDateMatch = (dateStr, targetDate) => {
@@ -189,11 +189,11 @@ export const ReportsView = () => {
   };
 
   const filteredInward = useMemo(() => {
-    return (inwardLogs || []).filter(i => isDateMatch(i.date, selectedDate));
+    return (inwardLogs || []).filter(i => isDateMatch(i.date || i.createdAt, selectedDate));
   }, [inwardLogs, selectedDate]);
 
   const filteredProduction = useMemo(() => {
-    return (dailyProductionLogs || []).filter(p => isDateMatch(p.date || p.completedAt, selectedDate));
+    return (dailyProductionLogs || []).filter(p => isDateMatch(p.date || p.completedAt || p.createdAt, selectedDate));
   }, [dailyProductionLogs, selectedDate]);
 
   const filteredDispatches = useMemo(() => {
@@ -201,10 +201,10 @@ export const ReportsView = () => {
   }, [dailyDispatchLogs, selectedDate]);
 
   const dailyInwardMT = filteredInward.reduce((s, i) => s + (parseFloat(i.quantityMT) || 0), 0);
-  const dailyProducedMT = filteredProduction.reduce((s, p) => s + (parseFloat(p.outputWeightMT) || 0), 0);
-  const dailyScrapMT = filteredProduction.reduce((s, p) => s + (parseFloat(p.scrapMT) || 0), 0);
-  const dailyDispatchedMT = filteredDispatches.reduce((s, d) => s + (parseFloat(d.totalMT) || 0), 0);
-  const dailyDispatchedValue = filteredDispatches.reduce((s, d) => s + (parseFloat(d.totalValue) || 0), 0);
+  const dailyProducedMT = filteredProduction.reduce((s, p) => s + (parseFloat(p.producedWeightMT ?? p.outputWeight ?? p.outputWeightMT) || 0), 0);
+  const dailyScrapMT = filteredProduction.reduce((s, p) => s + (parseFloat(p.wastageMT ?? p.pendingScrapMT ?? p.scrapMT) || 0), 0);
+  const dailyDispatchedMT = filteredDispatches.reduce((s, d) => s + (parseFloat(d.consignmentTotalMT ?? d.totalMT) || 0), 0);
+  const dailyDispatchedValue = filteredDispatches.reduce((s, d) => s + (parseFloat(d.consignmentTotalValue ?? d.totalValue) || 0), 0);
 
   // ── TAB 7: FULLY PROCESSED COILS DATABASE ────────────────────────────────────
   const [coilSearch, setCoilSearch] = useState('');

@@ -16,6 +16,7 @@ import { InwardLog } from '../models/InwardLog.js';
 import { User } from '../models/User.js';
 import { ApprovalQueue } from '../models/ApprovalQueue.js';
 import { RejectedOrder } from '../models/RejectedOrder.js';
+import { AuditLog } from '../models/AuditLog.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,10 +42,72 @@ export const MODEL_MAP = {
   User,
   ApprovalQueue,
   RejectedOrder,
+  AuditLog,
 };
 
 export const PENDING_STATUSES = ['pending', 'PENDING_ADMIN_APPROVAL'];
 export const PENDING_STATUS_QUERY = { $in: PENDING_STATUSES };
+
+function sanitizeSnapshot(doc) {
+  if (!doc) return null;
+  const plain = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  delete plain.__v;
+  delete plain.password;
+  delete plain.passwordHash;
+  return plain;
+}
+
+export async function recordAuditEvent({
+  idempotencyKey = null,
+  entityType,
+  entityId,
+  action,
+  sessionUser = null,
+  beforeValues = null,
+  afterValues = null,
+  relatedIds = {},
+  remarks = '',
+  metadata = {},
+}) {
+  try {
+    const auditPayload = {
+      auditId: `AUD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      entityType: String(entityType || 'Other'),
+      entityId: String(entityId || ''),
+      action: String(action || 'UPDATE'),
+      performedBy: sessionUser
+        ? {
+            id: String(sessionUser.id || ''),
+            name: String(sessionUser.name || ''),
+            email: String(sessionUser.email || ''),
+            role: String(sessionUser.role || ''),
+          }
+        : { id: 'system', name: 'System', email: '', role: 'System' },
+      timestamp: new Date(),
+      beforeValues: sanitizeSnapshot(beforeValues),
+      afterValues: sanitizeSnapshot(afterValues),
+      relatedIds: relatedIds || {},
+      remarks: String(remarks || ''),
+      metadata: metadata || {},
+    };
+
+    if (idempotencyKey) {
+      auditPayload.idempotencyKey = String(idempotencyKey);
+      await AuditLog.findOneAndUpdate(
+        { idempotencyKey: auditPayload.idempotencyKey },
+        { $setOnInsert: auditPayload },
+        { upsert: true, returnDocument: 'after' }
+      );
+    } else {
+      await AuditLog.create(auditPayload);
+    }
+  } catch (err) {
+    // Ignore duplicate key on idempotencyKey retries; log other audit errors
+    if (err?.code !== 11000) {
+      console.error('[AuditLog Error] Failed to record audit event:', err.message);
+    }
+  }
+}
 
 export function buildEntityQuery(entity, identifier, data = {}) {
   const conditions = [];
@@ -437,7 +500,7 @@ async function syncPendingDocsToApprovalQueue() {
  * Framework-agnostic handler for /api/db/* routes used by both Vite dev middleware
  * and Netlify serverless functions.
  */
-export async function handleDbApiRequest({ url, method, headers = {}, body = {}, requestId: correlationId = null }) {
+export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {}, body = {}, requestId: correlationId = null }) {
   if ((url === '/api/db/status' || url === '/api/db') && method === 'GET') {
     const currentUri = getActiveUri();
     const isConfigured = Boolean(
@@ -696,12 +759,13 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     );
 
     if (!isConfigured) {
-      return jsonResult(200, {
+      return jsonResult(503, {
         success: false,
         isInDb: false,
         entity,
-        message: 'MongoDB link not configured. Saved in local storage only.',
-        status: 'SAVED_LOCALLY',
+        error: 'DB_NOT_CONFIGURED',
+        message: 'MongoDB database is not configured.',
+        status: 'DB_NOT_CONFIGURED',
       });
     }
 
@@ -730,6 +794,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       else if (entity === 'Vendor' && docData.name) query = { name: docData.name };
       else if (entity === 'User' && docData.email) query = { email: docData.email };
 
+      const beforeDoc = query ? await Model.findOne(query).lean() : null;
       let doc;
       if (query) {
         doc = await Model.findOneAndUpdate(
@@ -741,23 +806,39 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         doc = await Model.create(docData);
       }
 
+      const entityId = String(doc.sku || doc.orderId || doc.poNumber || doc.customerNumber || doc.id || doc._id);
+      await recordAuditEvent({
+        entityType: entity,
+        entityId,
+        action: beforeDoc ? 'UPDATE' : 'CREATE',
+        sessionUser,
+        beforeValues: beforeDoc,
+        afterValues: doc,
+        relatedIds: {
+          orderId: doc.orderId || undefined,
+          poNumber: doc.poNumber || undefined,
+          productionJobId: doc.jobId || undefined,
+        },
+      });
+
       return jsonResult(200, {
         success: true,
         isInDb: true,
         entity,
         docId: doc._id,
+        doc: sanitizeSnapshot(doc),
         collection: Model.collection.name,
         message: `✅ Successfully inserted into MongoDB collection: [${Model.collection.name}]`,
         status: 'INSERTED_IN_DB',
       });
     } catch (err) {
       console.error(`[DB Plugin Error] ${entity} insert failed:`, err.message);
-      return jsonResult(200, {
+      return jsonResult(500, {
         success: false,
         isInDb: false,
         entity,
         error: err.message,
-        message: `⚠️ MongoDB insert failed: ${err.message}. Retained in local storage.`,
+        message: `MongoDB insert failed: ${err.message}`,
         status: 'FAILED',
       });
     }
@@ -800,12 +881,13 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     );
 
     if (!isConfigured) {
-      return jsonResult(200, {
+      return jsonResult(503, {
         success: false,
         isInDb: false,
         entity,
-        message: 'MongoDB link not configured. Saved in local storage only.',
-        status: 'SAVED_LOCALLY',
+        error: 'DB_NOT_CONFIGURED',
+        message: 'MongoDB database is not configured.',
+        status: 'DB_NOT_CONFIGURED',
       });
     }
 
@@ -823,27 +905,25 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
       const docData = normalizeDocData(entity, data);
       const query = buildEntityQuery(entity, identifier, docData);
+      const existingDoc = query ? await Model.findOne(query).lean() : null;
 
       // Enforce Rejected Orders & Pending Approval editing restrictions on normal update endpoint
-      if ((entity === 'Order' || entity === 'PurchaseOrder') && query) {
-        const existingDoc = await Model.findOne(query).lean();
-        if (existingDoc) {
-          if (existingDoc.approvalStatus === 'Rejected') {
-            return jsonResult(403, {
-              success: false,
-              isInDb: false,
-              error: 'REJECTED_ORDER_EDIT_RESTRICTED',
-              message: 'Rejected orders cannot be edited from normal screens. Please edit and resubmit from the Rejected Orders Queue.',
-            });
-          }
-          if (existingDoc.approvalStatus === 'Pending Approval' && sessionUser.role !== 'Admin') {
-            return jsonResult(403, {
-              success: false,
-              isInDb: false,
-              error: 'PENDING_APPROVAL_LOCKED',
-              message: 'Orders awaiting Admin approval cannot be modified while under review.',
-            });
-          }
+      if ((entity === 'Order' || entity === 'PurchaseOrder') && existingDoc) {
+        if (existingDoc.approvalStatus === 'Rejected') {
+          return jsonResult(403, {
+            success: false,
+            isInDb: false,
+            error: 'REJECTED_ORDER_EDIT_RESTRICTED',
+            message: 'Rejected orders cannot be edited from normal screens. Please edit and resubmit from the Rejected Orders Queue.',
+          });
+        }
+        if (existingDoc.approvalStatus === 'Pending Approval' && sessionUser.role !== 'Admin') {
+          return jsonResult(403, {
+            success: false,
+            isInDb: false,
+            error: 'PENDING_APPROVAL_LOCKED',
+            message: 'Orders awaiting Admin approval cannot be modified while under review.',
+          });
         }
       }
 
@@ -858,23 +938,39 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         doc = await Model.create(docData);
       }
 
+      const entityId = String(identifier || doc.sku || doc.orderId || doc.poNumber || doc.id || doc._id);
+      await recordAuditEvent({
+        entityType: entity,
+        entityId,
+        action: existingDoc ? 'UPDATE' : 'CREATE',
+        sessionUser,
+        beforeValues: existingDoc,
+        afterValues: doc,
+        relatedIds: {
+          orderId: doc.orderId || undefined,
+          poNumber: doc.poNumber || undefined,
+          productionJobId: doc.jobId || undefined,
+        },
+      });
+
       return jsonResult(200, {
         success: true,
         isInDb: true,
         entity,
         docId: doc._id,
+        doc: sanitizeSnapshot(doc),
         collection: Model.collection.name,
         message: `✏️ Successfully updated in MongoDB collection: [${Model.collection.name}]`,
         status: 'UPDATED_IN_DB',
       });
     } catch (err) {
       console.error(`[DB Plugin Error] ${entity} update failed:`, err.message);
-      return jsonResult(200, {
+      return jsonResult(500, {
         success: false,
         isInDb: false,
         entity,
         error: err.message,
-        message: `⚠️ MongoDB update failed: ${err.message}. Retained in local storage.`,
+        message: `MongoDB update failed: ${err.message}`,
         status: 'FAILED',
       });
     }
@@ -907,12 +1003,13 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     );
 
     if (!isConfigured) {
-      return jsonResult(200, {
+      return jsonResult(503, {
         success: false,
         isInDb: false,
         entity,
-        message: 'MongoDB link not configured. Deleted from local storage only.',
-        status: 'SAVED_LOCALLY',
+        error: 'DB_NOT_CONFIGURED',
+        message: 'MongoDB database is not configured.',
+        status: 'DB_NOT_CONFIGURED',
       });
     }
 
@@ -929,11 +1026,23 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       await connectDB(targetUri);
 
       const query = buildEntityQuery(entity, identifier);
+      const beforeDoc = query ? await Model.findOne(query).lean() : null;
       let deletedCount = 0;
 
       if (query) {
         const resDel = await Model.deleteOne(query);
         deletedCount = resDel.deletedCount;
+      }
+
+      if (deletedCount > 0) {
+        await recordAuditEvent({
+          entityType: entity,
+          entityId: String(identifier || beforeDoc?._id || ''),
+          action: 'DELETE',
+          sessionUser,
+          beforeValues: beforeDoc,
+          afterValues: null,
+        });
       }
 
       return jsonResult(200, {
@@ -948,12 +1057,12 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       });
     } catch (err) {
       console.error(`[DB Plugin Error] ${entity} delete failed:`, err.message);
-      return jsonResult(200, {
+      return jsonResult(500, {
         success: false,
         isInDb: false,
         entity,
         error: err.message,
-        message: `⚠️ MongoDB delete failed: ${err.message}. Removed from local storage only.`,
+        message: `MongoDB delete failed: ${err.message}`,
         status: 'FAILED',
       });
     }
@@ -1034,6 +1143,463 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       return jsonResult(500, {
         success: false,
         message: `Failed to sync local data to DB: ${err.message}`,
+      });
+    }
+  }
+
+  // ============================================================================
+  // 📊 INVENTORY FACTORY LEDGER (IST / Asia/Kolkata Daily Pipeline)
+  // ============================================================================
+  if (url === '/api/db/sheets-ledger' && method === 'GET') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, {
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Authentication required to view factory ledger.',
+      });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, {
+        success: false,
+        error: 'DB_NOT_CONFIGURED',
+        message: 'MongoDB database is not configured.',
+      });
+    }
+
+    const toIstDateStr = (val) => {
+      if (!val) return '';
+      const d = new Date(val);
+      if (Number.isNaN(d.getTime())) return '';
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+    };
+
+    const cleanDimNum = (val) => {
+      if (val === null || val === undefined) return 0;
+      const num = parseFloat(String(val).replace(/[^\d.]/g, ''));
+      return Number.isFinite(num) ? num : 0;
+    };
+
+    const normalizeDesc = (matType = '', name = '', category = '') => {
+      const combined = `${matType || ''} ${name || ''} ${category || ''}`.toUpperCase();
+      if (combined.includes('SLIT')) return 'SLIT COIL';
+      if (combined.includes('CRCA')) return 'CRCA SHEET';
+      if (combined.includes('CR') || combined.includes('COLD')) return 'CR SHEET';
+      if (combined.includes('GP') || combined.includes('GALV')) return 'GP SHEET';
+      if (combined.includes('HR') || combined.includes('HOT')) return 'HR SHEET';
+      return 'HR SHEET';
+    };
+
+    const calcSingleSheetWtMT = (t, w, l) => {
+      if (t <= 0 || w <= 0 || l <= 0) return 0;
+      return (t * w * l * 7.85) / 1000000000;
+    };
+
+    try {
+      const qs = rawUrl.includes('?') ? rawUrl.split('?')[1] : '';
+      const params = new URLSearchParams(qs);
+      const todayIst = toIstDateStr(new Date());
+      const reqDate = (params.get('date') || '').trim();
+      const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(reqDate) ? reqDate : todayIst;
+      const tab = params.get('tab') || 'All';
+
+      const dayStart = new Date(`${selectedDate}T00:00:00.000+05:30`);
+      const dayEnd = new Date(`${selectedDate}T23:59:59.999+05:30`);
+
+      const m = await connectDB(targetUri);
+
+      const [products, ledgerEntries, inwardLogs, productionLogs, orders] = await Promise.all([
+        Product.find({}).lean(),
+        SheetsLedger.find({}).sort({ date: -1, createdAt: -1 }).lean(),
+        InwardLog.find({}).sort({ date: -1, createdAt: -1 }).lean(),
+        ProductionLog.find({}).sort({ createdAt: -1 }).lean(),
+        Order.find({}).lean(),
+      ]);
+
+      const groupMap = new Map();
+      const ensureGroup = ({ desc, thk, width, length, category }) => {
+        const isSlit = category === 'Slit Coils' || desc === 'SLIT COIL';
+        const normThk = String(thk || 1.6);
+        const normWidth = String(width || 1250);
+        const normLen = isSlit ? 'Coil' : String(length || 2500);
+        const normCat = isSlit ? 'Slit Coils' : 'Sheets';
+
+        // Match existing group within tolerance
+        for (const [k, row] of groupMap.entries()) {
+          if (
+            row.desc === desc &&
+            Math.abs(parseFloat(row.thk) - parseFloat(normThk)) < 0.05 &&
+            Math.abs(parseFloat(row.width) - parseFloat(normWidth)) < 1.0 &&
+            (row.length === 'Coil' || normLen === 'Coil' || Math.abs(parseFloat(row.length) - parseFloat(normLen)) < 5.0)
+          ) {
+            return k;
+          }
+        }
+
+        const key = `${desc}_${normThk}_${normWidth}_${normLen}`;
+        groupMap.set(key, {
+          rowKey: key,
+          desc,
+          thk: normThk,
+          width: normWidth,
+          length: normLen,
+          category: normCat,
+          liveStockMT: 0,
+          inwardProdTodayMT: 0,
+          dispatchTodayMT: 0,
+          inwardProdAfterMT: 0,
+          dispatchAfterMT: 0,
+          bookedMT: 0,
+          itemIds: new Set(),
+          skus: new Set(),
+        });
+        return key;
+      };
+
+      // 1. Seed from live Product inventory (Sheets & Slit Coils)
+      for (const p of products) {
+        const catLower = String(p.category || '').toLowerCase();
+        const nameUpper = String(p.name || '').toUpperCase();
+        const isSheetOrSlit =
+          catLower === 'sheets' ||
+          catLower === 'slit coils' ||
+          nameUpper.includes('SHEET') ||
+          nameUpper.includes('SLIT');
+        if (!isSheetOrSlit) continue;
+
+        const sizeParts = String(p.size || '').split(/[x×]/i);
+        const thk = p.thickness || cleanDimNum(sizeParts[0]) || 1.6;
+        const width = p.width || cleanDimNum(sizeParts[1]) || 1250;
+        const length = p.length && String(p.length).toLowerCase() !== 'continuous'
+          ? cleanDimNum(p.length) || 2500
+          : cleanDimNum(sizeParts[2]) || 2500;
+        const desc = normalizeDesc(p.materialType, p.name, p.category);
+        const category = desc === 'SLIT COIL' || catLower === 'slit coils' ? 'Slit Coils' : 'Sheets';
+
+        const key = ensureGroup({ desc, thk, width, length, category });
+        const grp = groupMap.get(key);
+        grp.liveStockMT += Math.max(0, parseFloat(p.quantity) || 0);
+        if (p._id) grp.itemIds.add(String(p._id));
+        if (p.sku) grp.skus.add(String(p.sku));
+      }
+
+      const dailyTransactions = [];
+      const seenMovementKeys = new Set();
+
+      const recordMovement = ({
+        dedupKey,
+        timestamp,
+        txType,
+        desc,
+        thk,
+        width,
+        length,
+        category,
+        weightMT,
+        pieces = 0,
+        referenceId = '',
+        notes = '',
+        source = 'SheetsLedger',
+      }) => {
+        if (dedupKey && seenMovementKeys.has(dedupKey)) return;
+        if (dedupKey) seenMovementKeys.add(dedupKey);
+
+        const ts = timestamp ? new Date(timestamp) : null;
+        if (!ts || Number.isNaN(ts.getTime())) return;
+        const istDate = toIstDateStr(ts);
+        if (!istDate) return;
+
+        const wt = parseFloat(weightMT) || 0;
+        if (wt <= 0 && txType !== 'ADJUSTMENT') return;
+
+        const key = ensureGroup({ desc, thk, width, length, category });
+        const grp = groupMap.get(key);
+
+        const isOutward = txType === 'OUTWARD' || txType === 'DISPATCH';
+        const isInwardOrProd = txType === 'PRODUCTION' || txType === 'INWARD';
+
+        if (istDate === selectedDate) {
+          if (isInwardOrProd) {
+            grp.inwardProdTodayMT += wt;
+          } else if (isOutward) {
+            grp.dispatchTodayMT += wt;
+          } else if (txType === 'ADJUSTMENT') {
+            if (wt >= 0) grp.inwardProdTodayMT += wt;
+            else grp.dispatchTodayMT += Math.abs(wt);
+          }
+
+          dailyTransactions.push({
+            id: dedupKey || `${source}-${ts.getTime()}-${dailyTransactions.length}`,
+            timestamp: ts.toISOString(),
+            istDate,
+            type: txType,
+            desc,
+            size: category === 'Slit Coils' ? `${thk}mm x ${width}mm (Coil)` : `${thk}mm x ${width}mm x ${length}mm`,
+            category,
+            pieces: parseInt(pieces, 10) || 0,
+            weightMT: parseFloat(wt.toFixed(3)),
+            referenceId,
+            notes,
+            source,
+          });
+        } else if (ts > dayEnd) {
+          if (isInwardOrProd) {
+            grp.inwardProdAfterMT += wt;
+          } else if (isOutward) {
+            grp.dispatchAfterMT += wt;
+          } else if (txType === 'ADJUSTMENT') {
+            if (wt >= 0) grp.inwardProdAfterMT += wt;
+            else grp.dispatchAfterMT += Math.abs(wt);
+          }
+        }
+      };
+
+      // 2. Authoritative SheetsLedger entries
+      for (const entry of ledgerEntries) {
+        const desc = normalizeDesc(entry.materialType, entry.notes || '', '');
+        const category = desc === 'SLIT COIL' ? 'Slit Coils' : 'Sheets';
+        const dedupKey = entry.notes?.includes('Job ')
+          ? `LEDGER_${entry.type}_${entry.coilNo || ''}_${entry.thickness}_${entry.width}_${entry.length}_${toIstDateStr(entry.date || entry.createdAt)}`
+          : `SL_${entry._id}`;
+
+        recordMovement({
+          dedupKey,
+          timestamp: entry.date || entry.createdAt,
+          txType: entry.type,
+          desc,
+          thk: entry.thickness || 1.6,
+          width: entry.width || 1250,
+          length: entry.length || 2500,
+          category,
+          weightMT: entry.weightMT,
+          pieces: entry.pieces,
+          referenceId: entry.orderId || entry.coilNo || '',
+          notes: entry.notes || '',
+          source: 'SheetsLedger',
+        });
+      }
+
+      // 3. InwardLog entries (PRODUCTION_OUTPUT or Sheet/Slit inward)
+      for (const log of inwardLogs) {
+        const prodNameUpper = String(log.productName || '').toUpperCase();
+        const isProdOutput = log.type === 'PRODUCTION_OUTPUT';
+        const isSheetOrSlit = isProdOutput || prodNameUpper.includes('SHEET') || prodNameUpper.includes('SLIT');
+        if (!isSheetOrSlit) continue;
+
+        const desc = normalizeDesc('', log.productName || '', '');
+        const category = desc === 'SLIT COIL' ? 'Slit Coils' : 'Sheets';
+        recordMovement({
+          dedupKey: `INW_${log._id}`,
+          timestamp: log.date || log.createdAt,
+          txType: isProdOutput ? 'PRODUCTION' : 'INWARD',
+          desc,
+          thk: cleanDimNum(log.thickness) || 1.6,
+          width: cleanDimNum(log.width) || 1250,
+          length: cleanDimNum(log.length) || 2500,
+          category,
+          weightMT: log.quantityMT,
+          referenceId: log.coilNo || log.sku || '',
+          notes: log.remarks || log.productName || '',
+          source: 'InwardLog',
+        });
+      }
+
+      // 4. Historical ProductionLog stocked jobs (when SheetsLedger wasn't written)
+      for (const job of productionLogs) {
+        if (!job.stockAdded && job.status !== 'Stocked') continue;
+        const jobTs = job.stockedAt || job.completedAt || job.updatedAt || job.createdAt;
+        const isSlit = String(job.processingType || '').toLowerCase().includes('slit');
+        const desc = normalizeDesc(job.materialType, job.grade, isSlit ? 'Slit Coils' : 'Sheets');
+        const category = isSlit ? 'Slit Coils' : 'Sheets';
+
+        if (isSlit && Array.isArray(job.slitSizes) && job.slitSizes.length > 0) {
+          job.slitSizes.forEach((ss, idx) => {
+            const wt = parseFloat(ss.totalWeight || ss.weight || 0);
+            const dedupKey = `PROD_SLIT_${job.id}_${idx}`;
+            const ledgerEquivalent = `LEDGER_PRODUCTION_${job.coilNo || ''}_${job.thickness}_${ss.slitWidth || job.width}_0_${toIstDateStr(jobTs)}`;
+            if (seenMovementKeys.has(ledgerEquivalent)) return;
+            recordMovement({
+              dedupKey,
+              timestamp: jobTs,
+              txType: 'PRODUCTION',
+              desc: 'SLIT COIL',
+              thk: job.thickness || 1.6,
+              width: ss.slitWidth || job.width || 1250,
+              length: 'Coil',
+              category: 'Slit Coils',
+              weightMT: wt,
+              referenceId: job.id,
+              notes: `Production Slitting Job ${job.id} (${job.coilNo || ''})`,
+              source: 'ProductionLog',
+            });
+          });
+        } else if (!isSlit && Array.isArray(job.cutSizes) && job.cutSizes.length > 0) {
+          job.cutSizes.forEach((cs, idx) => {
+            const wt = parseFloat(cs.weight || cs.totalWeightMT || 0);
+            const cutLen = cs.cutLength || cs.length || 2500;
+            const dedupKey = `PROD_CUT_${job.id}_${idx}`;
+            const ledgerEquivalent = `LEDGER_PRODUCTION_${job.coilNo || ''}_${job.thickness}_${job.width}_${cutLen}_${toIstDateStr(jobTs)}`;
+            if (seenMovementKeys.has(ledgerEquivalent)) return;
+            recordMovement({
+              dedupKey,
+              timestamp: jobTs,
+              txType: 'PRODUCTION',
+              desc,
+              thk: job.thickness || 1.6,
+              width: job.width || 1250,
+              length: cutLen,
+              category: 'Sheets',
+              weightMT: wt,
+              pieces: cs.numPieces || cs.quantityPcs || 0,
+              referenceId: job.id,
+              notes: `Production Cutting Job ${job.id} (${job.coilNo || ''})`,
+              source: 'ProductionLog',
+            });
+          });
+        }
+      }
+
+      // 5. Order Dispatches & Booked Quantities
+      for (const ord of orders) {
+        const isActiveOrder = !['Completed', 'Cancelled', 'Delivered'].includes(ord.status);
+
+        // Dispatches recorded on order.dispatches
+        if (Array.isArray(ord.dispatches) && ord.dispatches.length > 0) {
+          ord.dispatches.forEach((d, dIdx) => {
+            const dispItems = Array.isArray(d.items) && d.items.length > 0 ? d.items : ord.items || [];
+            dispItems.forEach((di, iIdx) => {
+              const iType = `${di.orderType || ''} ${di.category || ''} ${di.name || di.productName || ''}`.toLowerCase();
+              const isItemSlit = iType.includes('slit');
+              const isItemSheet = iType.includes('sheet');
+              if (!isItemSlit && !isItemSheet) return;
+
+              const wt = parseFloat(di.dispatchedQty ?? di.quantityMT ?? di.quantity ?? 0);
+              const desc = normalizeDesc(di.materialType, di.name || di.productName, isItemSlit ? 'Slit Coils' : 'Sheets');
+              recordMovement({
+                dedupKey: `DISP_${ord.orderId || ord._id}_${d.dispatchId || dIdx}_${iIdx}`,
+                timestamp: d.dispatchedAt || ord.dispatchedAt || ord.updatedAt,
+                txType: 'DISPATCH',
+                desc,
+                thk: cleanDimNum(di.thickness) || 1.6,
+                width: cleanDimNum(di.width) || 1250,
+                length: isItemSlit ? 'Coil' : cleanDimNum(di.length) || 2500,
+                category: isItemSlit ? 'Slit Coils' : 'Sheets',
+                weightMT: wt,
+                pieces: di.pieces || 0,
+                referenceId: ord.orderId || ord.id || '',
+                notes: `Dispatched to ${ord.customerName || 'Customer'} (${d.dispatchId || 'Consignment'})`,
+                source: 'OrderDispatch',
+              });
+            });
+          });
+        }
+
+        // Booked pending quantities on active orders
+        if (isActiveOrder && Array.isArray(ord.items)) {
+          for (const item of ord.items) {
+            const iType = `${item.orderType || ''} ${item.category || ''} ${item.name || item.productName || ''}`.toLowerCase();
+            const isItemSlit = iType.includes('slit');
+            const isItemSheet = iType.includes('sheet');
+            if (!isItemSlit && !isItemSheet) continue;
+
+            const totalQty = parseFloat(item.quantityMT ?? item.quantity ?? 0);
+            const dispQty = parseFloat(item.dispatchedQty || 0);
+            const pendingQty = Math.max(0, totalQty - dispQty);
+            if (pendingQty <= 0) continue;
+
+            const desc = normalizeDesc(item.materialType, item.name || item.productName, isItemSlit ? 'Slit Coils' : 'Sheets');
+            const key = ensureGroup({
+              desc,
+              thk: cleanDimNum(item.thickness) || 1.6,
+              width: cleanDimNum(item.width) || 1250,
+              length: isItemSlit ? 'Coil' : cleanDimNum(item.length) || 2500,
+              category: isItemSlit ? 'Slit Coils' : 'Sheets',
+            });
+            groupMap.get(key).bookedMT += pendingQty;
+          }
+        }
+      }
+
+      // 6. Compute IST Daily Opening, Production/Inward, Dispatch, Booked, Closing
+      const rows = [];
+      for (const grp of groupMap.values()) {
+        if (tab === 'Sheets' && grp.category !== 'Sheets') continue;
+        if (tab === 'Slit Coils' && grp.category !== 'Slit Coils') continue;
+
+        const isSlit = grp.category === 'Slit Coils' || grp.desc === 'SLIT COIL';
+        const thkNum = parseFloat(grp.thk) || 1.6;
+        const wNum = parseFloat(grp.width) || 1250;
+        const lNum = isSlit ? 1000 : parseFloat(grp.length) || 2500;
+        const singleWtMT = calcSingleSheetWtMT(thkNum, wNum, lNum);
+
+        // Roll back movements after selectedDate to get exact Closing at end of selectedDate
+        const closingAtDayEndMT = Math.max(
+          0,
+          grp.liveStockMT - grp.inwardProdAfterMT + grp.dispatchAfterMT
+        );
+        const openingAtDayStartMT = Math.max(
+          0,
+          closingAtDayEndMT - grp.inwardProdTodayMT + grp.dispatchTodayMT
+        );
+        const netClosingMT = Math.max(
+          0,
+          openingAtDayStartMT + grp.inwardProdTodayMT - grp.dispatchTodayMT - (selectedDate === todayIst ? grp.bookedMT : 0)
+        );
+
+        const toPcs = (mt) => (singleWtMT > 0 ? Math.round(mt / singleWtMT) : Math.round(mt * 10));
+
+        rows.push({
+          rowKey: grp.rowKey,
+          desc: grp.desc,
+          thk: grp.thk,
+          width: grp.width,
+          length: grp.length,
+          category: grp.category,
+          singleWtMT,
+          openingMT: parseFloat(openingAtDayStartMT.toFixed(3)),
+          openingPcs: toPcs(openingAtDayStartMT),
+          productionMT: parseFloat(grp.inwardProdTodayMT.toFixed(3)),
+          productionPcs: toPcs(grp.inwardProdTodayMT),
+          dispatchMT: parseFloat(grp.dispatchTodayMT.toFixed(3)),
+          dispatchPcs: toPcs(grp.dispatchTodayMT),
+          bookedMT: parseFloat((selectedDate === todayIst ? grp.bookedMT : 0).toFixed(3)),
+          bookedPcs: toPcs(selectedDate === todayIst ? grp.bookedMT : 0),
+          closingMT: parseFloat(netClosingMT.toFixed(3)),
+          closingPcs: toPcs(netClosingMT),
+        });
+      }
+
+      const filteredTransactions = dailyTransactions
+        .filter((tx) => tab === 'All' || tx.category === tab)
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+      const summary = {
+        date: selectedDate,
+        todayIst,
+        timezone: 'Asia/Kolkata',
+        dbName: m.connection.name || 'KNSPL',
+        totalRows: rows.length,
+        transactionCount: filteredTransactions.length,
+        totalOpeningMT: parseFloat(rows.reduce((s, r) => s + r.openingMT, 0).toFixed(3)),
+        totalProductionMT: parseFloat(rows.reduce((s, r) => s + r.productionMT, 0).toFixed(3)),
+        totalDispatchMT: parseFloat(rows.reduce((s, r) => s + r.dispatchMT, 0).toFixed(3)),
+        totalBookedMT: parseFloat(rows.reduce((s, r) => s + r.bookedMT, 0).toFixed(3)),
+        totalClosingMT: parseFloat(rows.reduce((s, r) => s + r.closingMT, 0).toFixed(3)),
+      };
+
+      return jsonResult(200, {
+        success: true,
+        summary,
+        rows,
+        transactions: filteredTransactions,
+      });
+    } catch (err) {
+      return jsonResult(500, {
+        success: false,
+        error: err.message,
+        message: `Failed to load Factory Ledger: ${err.message}`,
       });
     }
   }
@@ -1303,6 +1869,18 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         notes,
       });
 
+      await recordAuditEvent({
+        idempotencyKey: `SUBMIT_${reqId}`,
+        entityType: 'ApprovalQueue',
+        entityId: referenceId || reqId,
+        action: 'CREATE',
+        sessionUser,
+        beforeValues: null,
+        afterValues: newApproval,
+        relatedIds: { requestId: reqId },
+        remarks: notes || '',
+      });
+
       return jsonResult(200, {
         success: true,
         message: `Approval request ${reqId} successfully queued in MongoDB.`,
@@ -1560,24 +2138,55 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
               normalizedProd.sku = `${normalizedProd.sku}-${normalizedProd.coilNo}`;
             }
           }
+          const prodFilter = normalizedProd.coilNo
+            ? { coilNo: normalizedProd.coilNo }
+            : { sku: normalizedProd.sku };
           const createdProduct = await Product.findOneAndUpdate(
-            { coilNo: normalizedProd.coilNo },
+            prodFilter,
             { $set: normalizedProd },
             { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
           );
 
-          // Log in InwardLog
+          // Log in InwardLog with required schema fields
           await InwardLog.create({
-            inwardId: `INW-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-            coilNo: normalizedProd.coilNo,
-            weightMT,
-            supplierName: reqData.vendorName || reqData.supplierName || 'Direct',
-            poNumber: reqData.poNumber || '',
-            receivedAt: new Date(),
-            receivedBy: sessionUser.name,
-            approvedBy: sessionUser.name,
-            location: normalizedProd.location,
-          }).catch(() => {});
+            productId: String(createdProduct._id),
+            productName: normalizedProd.name || reqData.itemLabel || `Coil ${normalizedProd.coilNo || ''}`.trim(),
+            sku: normalizedProd.sku,
+            type: 'COIL_INWARD_STOCK',
+            coilNo: normalizedProd.coilNo || 'N/A',
+            heatNumber: inwardDetails.heatNumber || reqData.heatNumber || 'N/A',
+            supplierInvoice: inwardDetails.invoiceNo || reqData.invoiceNo || 'N/A',
+            quantityMT: weightMT,
+            date: new Date(),
+            receivedBy: sessionUser.name || 'Admin',
+            poId: reqData.poNumber || '',
+            location: normalizedProd.location || 'D-34/1',
+            remarks: notes || reqData.remarks || '',
+          }).catch((e) => {
+            console.warn('[InwardLog Warning] Failed to record InwardLog:', e.message);
+          });
+
+          // If inwarded item is Sheets or Slit Coils, record in SheetsLedger as well
+          const catLower = String(normalizedProd.category || '').toLowerCase();
+          if (catLower.includes('sheet') || catLower.includes('slit')) {
+            await SheetsLedger.create({
+              date: new Date(),
+              type: 'INWARD',
+              coilNo: normalizedProd.coilNo || '',
+              materialType: normalizedProd.materialType || 'Hot Rolled (HR)',
+              grade: normalizedProd.grade || 'IS 2062 E250BR',
+              thickness: parseFloat(normalizedProd.thickness) || 0,
+              width: parseFloat(normalizedProd.width) || 0,
+              length: parseFloat(normalizedProd.length) || 0,
+              pieces: parseInt(inwardDetails.pieces || reqData.pieces || 0, 10) || 0,
+              weightMT,
+              location: normalizedProd.location || 'D-34/1',
+              notes: `Inward Approved (${requestId})`,
+              updatedBy: sessionUser.name || 'Admin',
+            }).catch((e) => {
+              console.warn('[SheetsLedger Warning] Failed to record inward ledger entry:', e.message);
+            });
+          }
 
           businessResult = {
             productId: createdProduct._id,
@@ -1617,7 +2226,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
               },
             },
             { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-          ).catch(() => {});
+          );
 
           businessResult = {
             planId,
@@ -1631,13 +2240,11 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         else if (reqType === 'INVENTORY_EDIT') {
           const editPayload = reqData.proposedData || reqData;
           const targetId = reqData.productId || refId;
-          const query = {
-            $or: [
-              ...(mongoose.Types.ObjectId.isValid(String(targetId)) ? [{ _id: targetId }] : []),
-              { sku: editPayload.sku || targetId },
-              { coilNo: editPayload.coilNo || targetId },
-            ],
-          };
+          const editOrConditions = [];
+          if (mongoose.Types.ObjectId.isValid(String(targetId))) editOrConditions.push({ _id: targetId });
+          if (editPayload.sku || targetId) editOrConditions.push({ sku: editPayload.sku || targetId });
+          if (editPayload.coilNo || targetId) editOrConditions.push({ coilNo: editPayload.coilNo || targetId });
+          const query = editOrConditions.length > 0 ? { $or: editOrConditions } : { _id: null };
 
           const prod = await Product.findOne(query);
           if (prod) {
@@ -1687,13 +2294,11 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         else if (reqType === 'INVENTORY_DELETE') {
           const targetId = reqData.productId || refId;
           const origData = reqData.originalData || reqData;
-          const query = {
-            $or: [
-              ...(mongoose.Types.ObjectId.isValid(String(targetId)) ? [{ _id: targetId }] : []),
-              { sku: origData.sku || targetId },
-              { coilNo: origData.coilNo || targetId },
-            ],
-          };
+          const delOrConditions = [];
+          if (mongoose.Types.ObjectId.isValid(String(targetId))) delOrConditions.push({ _id: targetId });
+          if (origData.sku || targetId) delOrConditions.push({ sku: origData.sku || targetId });
+          if (origData.coilNo || targetId) delOrConditions.push({ coilNo: origData.coilNo || targetId });
+          const query = delOrConditions.length > 0 ? { $or: delOrConditions } : { _id: null };
 
           const prod = await Product.findOne(query);
           if (prod) {
@@ -1717,6 +2322,19 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
         // 7. Remove the request from approvalQueue ONLY after business operation succeeds
         await ApprovalQueue.deleteOne({ requestId });
+
+        await recordAuditEvent({
+          idempotencyKey: `APPROVE_${requestId}`,
+          entityType: approvalReq.referenceModel || 'ApprovalQueue',
+          entityId: String(approvalReq.referenceId || requestId),
+          action: 'APPROVE',
+          sessionUser,
+          beforeValues: sanitizeSnapshot(approvalReq),
+          afterValues: sanitizeSnapshot(businessResult),
+          relatedIds: { requestId },
+          remarks: notes || '',
+          metadata: { requestType: approvalReq.requestType },
+        });
 
         logger.info('approval_queue', 'approve_succeeded', `Approved ${approvalReq.requestType} ${approvalReq.referenceId || requestId}`, {
           requestId: correlationId,
@@ -1822,12 +2440,16 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
 
     try {
       await connectDB(targetUri);
-      const approvalReq = await ApprovalQueue.findOne({ requestId, status: PENDING_STATUS_QUERY });
+      const approvalReq = await ApprovalQueue.findOneAndUpdate(
+        { requestId, status: PENDING_STATUS_QUERY, isProcessing: { $ne: true } },
+        { $set: { isProcessing: true } },
+        { returnDocument: 'after' }
+      );
       if (!approvalReq) {
         return jsonResult(400, {
           success: false,
           error: 'NOT_FOUND_OR_PROCESSED',
-          message: 'Request not found or already processed.',
+          message: 'Request not found, already processed, or currently being processed by another administrator.',
         });
       }
 
@@ -1969,12 +2591,26 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         },
       });
 
+      await recordAuditEvent({
+        idempotencyKey: `REJECT_${requestId}`,
+        entityType: approvalReq.referenceModel || 'ApprovalQueue',
+        entityId: String(refId || requestId),
+        action: 'REJECT',
+        sessionUser,
+        beforeValues: sanitizeSnapshot(approvalReq),
+        afterValues: sanitizeSnapshot(rejectedDoc),
+        relatedIds: { requestId, rejectedId: rejectedDoc.rejectedId },
+        remarks: reason,
+        metadata: { requestType: reqType, revisionNumber: nextRevisionNumber },
+      });
+
       return jsonResult(200, {
         success: true,
         message: `Request ${requestId} rejected and moved to Rejected Requests Queue.`,
         rejectedOrder: rejectedDoc.toObject(),
       });
     } catch (err) {
+      await ApprovalQueue.updateOne({ requestId }, { $set: { isProcessing: false } }).catch(() => {});
       logger.error('approval_queue', 'reject_db_error', `Failed to reject approval request ${requestId}: ${err.message}`, {
         requestId: correlationId,
         httpMethod: method,
@@ -2482,6 +3118,53 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
     }
   }
 
+  // --- Authoritative Audit Trail Endpoint ---
+  if (url.startsWith('/api/db/audit-logs') && method === 'GET') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, {
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Authentication required to view audit logs.',
+      });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, {
+        success: false,
+        error: 'DB_NOT_CONFIGURED',
+        message: 'Database not configured.',
+      });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const queryObj = {};
+      if (sessionUser.role === 'Purchase' || sessionUser.role === 'Manager') {
+        queryObj.entityType = { $in: ['Product', 'PurchaseOrder', 'ProductionLog', 'ApprovalQueue', 'RejectedOrder', 'InwardLog'] };
+      } else if (sessionUser.role === 'Sales') {
+        queryObj.entityType = { $in: ['Order', 'Customer', 'ApprovalQueue', 'RejectedOrder'] };
+      }
+
+      const logs = await AuditLog.find(queryObj)
+        .sort({ timestamp: -1 })
+        .limit(300)
+        .lean();
+
+      return jsonResult(200, {
+        success: true,
+        auditLogs: logs,
+      });
+    } catch (err) {
+      return jsonResult(500, {
+        success: false,
+        error: err.message,
+        message: `Failed to load audit logs: ${err.message}`,
+      });
+    }
+  }
+
   // --- Production Workflow Endpoints (Planning, Priority Queue, Execution Sequence, Inventory) ---
 
   if (url === '/api/db/production-jobs/create' && method === 'POST') {
@@ -2756,6 +3439,7 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
       }
 
       // Deduct source coil quantity ONCE and link traceability
+      const sourceCoilBefore = sanitizeSnapshot(sourceCoil);
       if (requiredQty > 0) {
         const remainingQty = Math.max(0, parseFloat((currentCoilStock - requiredQty).toFixed(3)));
         sourceCoil.quantity = remainingQty;
@@ -2770,6 +3454,17 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         }
         await sourceCoil.save();
       }
+
+      await recordAuditEvent({
+        idempotencyKey: `START_${claimedJob.id}`,
+        entityType: 'ProductionLog',
+        entityId: claimedJob.id,
+        action: 'START_PROCESSING',
+        sessionUser,
+        beforeValues: { job: sanitizeSnapshot(job), sourceCoil: sourceCoilBefore },
+        afterValues: { job: sanitizeSnapshot(claimedJob), sourceCoil: sanitizeSnapshot(sourceCoil) },
+        relatedIds: { productionJobId: claimedJob.id, sourceCoilId: String(sourceCoil._id) },
+      });
 
       return jsonResult(200, {
         success: true,
@@ -2864,6 +3559,17 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           message: `Job ${jobId} was already completed.`,
         });
       }
+
+      await recordAuditEvent({
+        idempotencyKey: `COMPLETE_${completedJob.id}`,
+        entityType: 'ProductionLog',
+        entityId: completedJob.id,
+        action: 'COMPLETE_PROCESSING',
+        sessionUser,
+        beforeValues: sanitizeSnapshot(job),
+        afterValues: sanitizeSnapshot(completedJob),
+        relatedIds: { productionJobId: completedJob.id, sourceCoilId: completedJob.coilId },
+      });
 
       return jsonResult(200, {
         success: true,
@@ -3029,6 +3735,44 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
           description: item.description || `Factory produced from Master Coil ${job.coilNo} — Job ${job.id}`,
         });
         createdProducts.push(prod);
+
+        // Record authoritative Factory Ledger & InwardLog entries for Sheets / Slit Coils
+        const prodQty = parseFloat(prod.quantity) || 0;
+        const prodCatLower = String(prod.category || '').toLowerCase();
+        if (prodQty > 0 && (prodCatLower.includes('sheet') || prodCatLower.includes('slit'))) {
+          await SheetsLedger.create({
+            date: new Date(),
+            type: 'PRODUCTION',
+            coilNo: prod.coilNo || job.coilNo || '',
+            materialType: prod.materialType || job.materialType || 'Hot Rolled (HR)',
+            grade: prod.grade || job.grade || 'IS 2062 E250BR',
+            thickness: parseFloat(prod.thickness) || parseFloat(job.thickness) || 0,
+            width: parseFloat(prod.width) || parseFloat(job.width) || 0,
+            length: prodCatLower.includes('slit') ? 0 : (parseFloat(prod.length) || 0),
+            pieces: parseInt(item.pieces || item.numPieces || 0, 10) || 0,
+            weightMT: prodQty,
+            location: prod.location || location || 'D-34/1',
+            notes: `Production Output Job ${job.id} (${job.coilNo || ''})`,
+            updatedBy: sessionUser.name || 'Admin',
+          }).catch((e) => {
+            console.warn('[SheetsLedger Warning] Failed to record production ledger entry:', e.message);
+          });
+
+          await InwardLog.create({
+            productId: String(prod._id),
+            productName: prod.name,
+            sku: prod.sku,
+            type: 'PRODUCTION_OUTPUT',
+            coilNo: prod.coilNo || job.coilNo || 'N/A',
+            quantityMT: prodQty,
+            date: new Date(),
+            location: prod.location || location || 'D-34/1',
+            receivedBy: sessionUser.name || 'Admin',
+            remarks: `Production Output Job ${job.id}`,
+          }).catch((e) => {
+            console.warn('[InwardLog Warning] Failed to record production inward log:', e.message);
+          });
+        }
       }
 
       // Add scrap stock item if wastage was recorded
@@ -3063,6 +3807,20 @@ export async function handleDbApiRequest({ url, method, headers = {}, body = {},
         category: p.category,
       }));
       await claimedStockJob.save();
+
+      await recordAuditEvent({
+        idempotencyKey: `STOCK_${claimedStockJob.id}`,
+        entityType: 'ProductionLog',
+        entityId: claimedStockJob.id,
+        action: 'ADD_TO_STOCK',
+        sessionUser,
+        beforeValues: sanitizeSnapshot(job),
+        afterValues: {
+          job: sanitizeSnapshot(claimedStockJob),
+          createdProducts: createdProducts.map(sanitizeSnapshot),
+        },
+        relatedIds: { productionJobId: claimedStockJob.id, sourceCoilId: claimedStockJob.coilId },
+      });
 
       return jsonResult(200, {
         success: true,

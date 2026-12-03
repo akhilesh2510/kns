@@ -7,6 +7,7 @@ import { formatCurrency, formatDate, cleanDim, getOrderLineItemSKU, isMasterCoil
 import { useAuth } from '../../context/AuthContext';
 import { authenticatedFetch } from '../../utils/api';
 import { STEEL_GRADES, STEEL_MATERIAL_TYPES } from '../Inventory/ReceiveStockModal';
+import './PriorityQueue.css';
 import { 
   Scissors, 
   Layers, 
@@ -746,46 +747,21 @@ export const PlanningView = () => {
     ]);
   };
 
-  // Active Production Planning Queue (Default is empty []; persisted in localStorage)
-  const [planningJobs, setPlanningJobs] = useState(() => {
-    const saved = localStorage.getItem('kashi_nath_steel_planning_jobs_v5') || localStorage.getItem('ispat_steel_planning_jobs_v3');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {
-        console.error('Error loading planning jobs:', e);
-      }
-    }
-    return [];
-  });
+  // Active Production Planning Queue (Authoritative MongoDB source via latestDbData.productionLogs)
+  const [planningJobs, setPlanningJobs] = useState([]);
 
+  // Synchronize planning jobs directly with backend database (productionLogs)
   useEffect(() => {
-    localStorage.setItem('kashi_nath_steel_planning_jobs_v5', JSON.stringify(planningJobs));
-    localStorage.setItem('ispat_steel_planning_jobs_v3', JSON.stringify(planningJobs));
-    window.dispatchEvent(new Event('planning_jobs_updated'));
-  }, [planningJobs]);
-
-  // Synchronize planning jobs with backend database (productionLogs)
-  useEffect(() => {
-    if (Array.isArray(latestDbData?.productionLogs) && latestDbData.productionLogs.length > 0) {
-      setPlanningJobs(prev => {
-        const dbLogs = latestDbData.productionLogs;
-        const map = new Map();
-        (prev || []).forEach(j => { if (j.id) map.set(j.id, j); });
-        dbLogs.forEach(log => {
-          if (log.id) {
-            map.set(log.id, {
-              ...map.get(log.id),
-              ...log,
-              status: log.status || (log.approvalStatus === 'Approved' ? 'Planned' : 'Pending Approval'),
-            });
-          }
-        });
-        return Array.from(map.values());
-      });
+    if (!latestDbData || !latestDbData.isConnected) return;
+    if (Array.isArray(latestDbData.productionLogs)) {
+      setPlanningJobs(
+        latestDbData.productionLogs.map(log => ({
+          ...log,
+          status: log.status || (log.approvalStatus === 'Approved' ? 'Planned' : 'Pending Approval'),
+        }))
+      );
     }
-  }, [latestDbData?.productionLogs]);
+  }, [latestDbData]);
 
   useEffect(() => {
     const handleDatabaseWiped = () => {
@@ -1990,7 +1966,7 @@ export const PlanningView = () => {
         alignItems: 'start'
       }}>
         {/* COLUMN 1: CREATE PRODUCTION PLANNING JOB FORM */}
-        <div className="glass-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+        <div className="glass-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.1rem', minWidth: 0 }}>
           <h3 style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
             <Plus size={18} color="var(--accent-primary)" /> 1. Create Production Job
           </h3>
@@ -2961,60 +2937,56 @@ export const PlanningView = () => {
         </div>
 
         {/* COLUMN 2: PRIORITY QUEUE + LIVE EXECUTION SEQUENCE STACKED BELOW */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        <div className="pq-column">
           {/* 2. PRIORITY PLANNING QUEUE */}
           {(() => {
             const queuedJobs = getSortedQueuedJobs(lineViewTab);
 
             return (
-              <div className="glass-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <h3 style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                    <Clock size={18} color="var(--accent-secondary)" /> 2. Priority Queue ({queuedJobs.length})
+              <div className="glass-card pq-panel">
+                <div className="pq-header">
+                  <h3 className="pq-title">
+                    <Clock size={18} color="var(--accent-secondary)" />
+                    <span>2. Priority Queue ({queuedJobs.length})</span>
                   </h3>
-                  
+
                   {/* Line View Switcher & Print Plan Button */}
-                  <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                  <div className="pq-header-actions">
                     <button
                       type="button"
                       onClick={() => setIsPrintModalOpen(true)}
-                      className="btn btn-outline"
+                      className="btn btn-outline pq-header-btn pq-print-btn"
                       title="Print Priority Production Plan"
-                      style={{
-                        padding: '0.25rem 0.6rem',
-                        fontSize: '0.72rem',
-                        fontWeight: '800',
-                        gap: '0.3rem',
-                        color: 'var(--accent-primary)',
-                        borderColor: 'var(--accent-glow)',
-                        backgroundColor: 'var(--bg-subtle)'
-                      }}
                     >
-                      <Printer size={13} /> Print Plan
+                      <Printer size={13} />
+                      <span>Print Plan</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setLineViewTab('Cutting')}
-                      className={`btn ${lineViewTab === 'Cutting' ? 'btn-primary' : 'btn-outline'}`}
-                      style={{ padding: '0.25rem 0.55rem', fontSize: '0.72rem', fontWeight: '800', gap: '0.25rem' }}
+                      className={`btn pq-header-btn ${lineViewTab === 'Cutting' ? 'btn-primary' : 'btn-outline'}`}
                     >
-                      <Scissors size={12} /> Cutting Line
+                      <Scissors size={12} />
+                      <span>Cutting Line</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setLineViewTab('Slitting')}
-                      className={`btn ${lineViewTab === 'Slitting' ? 'btn-primary' : 'btn-outline'}`}
-                      style={{ padding: '0.25rem 0.55rem', fontSize: '0.72rem', fontWeight: '800', gap: '0.25rem' }}
+                      className={`btn pq-header-btn ${lineViewTab === 'Slitting' ? 'btn-primary' : 'btn-outline'}`}
                     >
-                      <Layers size={12} /> Slitting Line
+                      <Layers size={12} />
+                      <span>Slitting Line</span>
                     </button>
                   </div>
                 </div>
 
-                <div style={{ fontSize: '0.75rem', color: 'var(--accent-text)', fontWeight: '700', padding: '0.35rem 0.65rem', backgroundColor: 'var(--bg-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--bg-subtle-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>Active Line: {lineViewTab === 'Cutting' ? '✂️ CTL Cutting Queue & Ranking' : '🥞 Coil Slitting Queue & Ranking'}</span>
-                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{queuedJobs.length} Jobs Queued</span>
+                <div className="pq-active-line-bar">
+                  <span className="pq-active-line-name">
+                    {lineViewTab === 'Cutting' ? <Scissors size={14} /> : <Layers size={14} />}
+                    <span>Active Line: {lineViewTab === 'Cutting' ? 'CTL Cutting Queue & Ranking' : 'Coil Slitting Queue & Ranking'}</span>
+                  </span>
+                  <span className="pq-active-line-count">{queuedJobs.length} Jobs Queued</span>
                 </div>
 
                 {queuedJobs.length === 0 ? (
@@ -3022,141 +2994,137 @@ export const PlanningView = () => {
                     🎉 No queued tasks for {lineViewTab} Line!
                   </div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  <div className="pq-cards-list">
                     {queuedJobs.map((job, idx) => {
                       const isUrgent = job.priority && job.priority.includes('P1');
                       const isCutting = job.processingType === 'Cutting';
 
                       return (
-                        <div 
+                        <div
                           key={job.id}
-                          style={{
-                            padding: '0.95rem',
-                            borderRadius: 'var(--radius-md)',
-                            backgroundColor: 'var(--bg-card-solid)',
-                            border: `1.5px solid ${isUrgent ? 'var(--status-danger-border)' : 'var(--border-color)'}`,
-                            boxShadow: isUrgent ? '0 4px 16px rgba(239, 68, 68, 0.12)' : 'none',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '0.65rem'
-                          }}
+                          className={`pq-job-card ${isUrgent ? 'pq-job-card--urgent' : ''}`}
                         >
-                          {/* Job Header & Priority Badge */}
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                              <span style={{
-                                display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                                width: '1.6rem', height: '1.6rem', borderRadius: '50%',
-                                background: 'var(--accent-primary)',
-                                color: 'var(--btn-primary-text)', fontWeight: '900', fontSize: '0.72rem', flexShrink: 0
-                              }}>
-                                #{idx + 1}
-                              </span>
-                              <span style={{ fontWeight: '800', fontFamily: 'monospace', color: 'var(--accent-text)', fontSize: '0.82rem' }}>
-                                {job.id}
-                              </span>
-                              {job.command && (
-                                <span className="badge badge-warning" style={{ fontSize: '0.66rem', padding: '0.15rem 0.45rem', fontFamily: 'monospace', fontWeight: '800' }}>
-                                  📜 Cmd: {job.command}
-                                </span>
-                              )}
+                          {/* Job Card Header */}
+                          <div className="pq-card-header">
+                            <div className="pq-card-id-group">
+                              <span className="pq-rank-badge">#{idx + 1}</span>
+                              <span className="pq-job-id">{job.id}</span>
                             </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <div className="pq-card-meta-group">
+                              {job.command && (
+                                <span className="badge badge-warning pq-meta-badge pq-meta-badge--mono">
+                                  CMD: {job.command}
+                                </span>
+                              )}
                               {job.status === 'Pending Approval' || job.approvalStatus === 'Pending Approval' ? (
-                                <span className="badge badge-warning" style={{ fontSize: '0.68rem', padding: '0.2rem 0.55rem', fontWeight: '800' }}>
+                                <span className="badge badge-warning pq-meta-badge">
                                   ⏳ Needs Admin Approval
                                 </span>
                               ) : null}
                               {isCutting && (
-                                <span className="badge badge-primary" style={{ fontSize: '0.66rem', padding: '0.15rem 0.45rem', fontWeight: '800' }}>
+                                <span className="badge badge-primary pq-meta-badge">
                                   ⚙️ {job.machine || 'Machine 1'}
                                 </span>
                               )}
-                              <span className={`badge ${
-                                isUrgent ? 'badge-danger' : 'badge-info'
-                              }`} style={{ fontSize: '0.68rem', padding: '0.2rem 0.55rem', fontWeight: '800' }}>
+                              <span className={`badge pq-meta-badge ${isUrgent ? 'badge-danger' : 'badge-info'}`}>
                                 {job.priority}
                               </span>
                             </div>
                           </div>
 
-                          {/* Master Coil & Spec Summary */}
-                          <div style={{
-                            padding: '0.5rem 0.65rem',
-                            backgroundColor: 'var(--bg-surface-muted)',
-                            borderRadius: 'var(--radius-sm)',
-                            fontSize: '0.78rem',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '0.25rem',
-                            border: '1px solid var(--border-color)'
-                          }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <span style={{ color: 'var(--text-muted)' }}>Coil No &amp; Grade:</span>
-                              <strong style={{ color: 'var(--text-primary)' }}>{job.coilNo} ({job.grade})</strong>
+                          {/* Job Information Two-Column Key-Value Layout */}
+                          <div className="pq-info-box">
+                            <div className="pq-info-row">
+                              <span className="pq-info-label">Coil No &amp; Grade</span>
+                              <span className="pq-info-value">{job.coilNo} ({job.grade})</span>
                             </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <span style={{ color: 'var(--text-muted)' }}>Dimensions:</span>
-                              <strong style={{ color: 'var(--accent-text)', fontFamily: 'monospace' }}>{job.thickness} × {job.width}</strong>
+                            <div className="pq-info-row">
+                              <span className="pq-info-label">Dimensions</span>
+                              <span className="pq-info-value pq-info-value--mono">{job.thickness} × {job.width}</span>
                             </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <span style={{ color: 'var(--text-muted)' }}>Planned Output Weight:</span>
-                              <strong style={{ color: 'var(--status-success-text)' }}>{job.outputWeight.toFixed(3)} MT</strong>
+                            <div className="pq-info-row">
+                              <span className="pq-info-label">Planned Output Weight</span>
+                              <span className="pq-info-value pq-info-value--success">{(parseFloat(job.outputWeight) || 0).toFixed(3)} MT</span>
                             </div>
                             {job.usedCoilWeight !== undefined && (
-                              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                <span style={{ color: 'var(--text-muted)' }}>Subtracted Coil Stock:</span>
-                                <strong style={{ color: 'var(--cta-text)' }}>
-                                  {job.usedCoilWeight.toFixed(3)} MT {job.isSameAsMasterCoil ? '(Full Coil)' : '(Custom Used)'}
-                                </strong>
+                              <div className="pq-info-row">
+                                <span className="pq-info-label">Subtracted Coil Stock</span>
+                                <span className="pq-info-value pq-info-value--cta">
+                                  {(parseFloat(job.usedCoilWeight) || 0).toFixed(3)} MT {job.isSameAsMasterCoil ? '(Full Coil)' : '(Custom Used)'}
+                                </span>
                               </div>
                             )}
                           </div>
 
-                          {/* Planned Cut/Slit Items Detailed Output */}
-                          <div style={{ fontSize: '0.74rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                            <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '700', textTransform: 'uppercase' }}>
-                              {isCutting ? 'Sheet Cut Outputs:' : 'Slit Pattern Outputs:'}
+                          {/* Planned Cut/Slit Outputs Summary */}
+                          <div className="pq-outputs-box">
+                            <span className="pq-outputs-heading">
+                              {isCutting ? 'SHEET CUT OUTPUTS' : 'SLIT PATTERN OUTPUTS'}
                             </span>
                             {isCutting && job.cutSizes && job.cutSizes.length > 0 ? (
-                              job.cutSizes.map((c, i) => (
-                                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
-                                  <span>• {c.numPieces} pcs @ {c.cutLength}mm</span>
-                                  <span style={{ color: 'var(--accent-primary)', fontWeight: '700' }}>{parseFloat(c.weight || 0).toFixed(3)} MT</span>
-                                </div>
-                              ))
+                              <div className="pq-outputs-list">
+                                {job.cutSizes.map((c, i) => (
+                                  <div key={i} className="pq-output-item">
+                                    <div className="pq-output-cell">
+                                      <span className="pq-output-sublabel">Output Quantity</span>
+                                      <span className="pq-output-val">{c.numPieces} pcs</span>
+                                    </div>
+                                    <div className="pq-output-cell">
+                                      <span className="pq-output-sublabel">Sheet Length</span>
+                                      <span className="pq-output-val">{c.cutLength}mm</span>
+                                    </div>
+                                    <div className="pq-output-cell pq-output-cell--right">
+                                      <span className="pq-output-sublabel">Total Output Weight</span>
+                                      <span className="pq-output-val pq-output-val--accent">{parseFloat(c.weight || 0).toFixed(3)} MT</span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
                             ) : !isCutting && job.slitSizes && job.slitSizes.length > 0 ? (
-                              job.slitSizes.map((s, i) => (
-                                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
-                                  <span>• {s.numSlits} slits @ {s.slitWidth}mm</span>
-                                  <span style={{ color: 'var(--accent-primary)', fontWeight: '700' }}>{parseFloat(s.totalWeight || 0).toFixed(3)} MT</span>
-                                </div>
-                              ))
+                              <div className="pq-outputs-list">
+                                {job.slitSizes.map((s, i) => (
+                                  <div key={i} className="pq-output-item">
+                                    <div className="pq-output-cell">
+                                      <span className="pq-output-sublabel">Slit Count</span>
+                                      <span className="pq-output-val">{s.numSlits} slits</span>
+                                    </div>
+                                    <div className="pq-output-cell">
+                                      <span className="pq-output-sublabel">Slit Width</span>
+                                      <span className="pq-output-val">{s.slitWidth}mm</span>
+                                    </div>
+                                    <div className="pq-output-cell pq-output-cell--right">
+                                      <span className="pq-output-sublabel">Total Output Weight</span>
+                                      <span className="pq-output-val pq-output-val--accent">{parseFloat(s.totalWeight || 0).toFixed(3)} MT</span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
                             ) : (
-                              <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>Standard processing</span>
+                              <span style={{ color: 'var(--text-muted)', fontStyle: 'italic', fontSize: '0.74rem' }}>Standard processing</span>
                             )}
                           </div>
 
-                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                            Linked Order: <strong style={{ color: 'var(--accent-secondary)' }}>{job.linkedOrder}</strong>
+                          {/* Linked Order */}
+                          <div className="pq-linked-order">
+                            <span>Linked Order:</span>
+                            <strong>{job.linkedOrder || 'N/A'}</strong>
                           </div>
 
-                          {/* Priority Rank Selector & Up/Down Arrows + Delete */}
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '0.4rem', borderTop: '1px solid var(--border-color)' }}>
+                          {/* Job Card Footer: Rank Controls + Delete */}
+                          <div className="pq-card-footer">
                             {isAdmin ? (
                               <>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', fontWeight: '700' }}>Rank:</span>
-                                  
-                                  {/* Up/Down Reordering Arrow Buttons */}
+                                <div className="pq-rank-controls">
+                                  <span className="pq-rank-label">Rank:</span>
+
                                   <button
                                     type="button"
                                     onClick={() => handleMoveRank(job, 'up')}
                                     disabled={idx === 0}
-                                    className="btn btn-outline"
+                                    className="btn btn-outline pq-rank-btn"
                                     title="Move Up in Priority Queue"
-                                    style={{ padding: '0.15rem 0.35rem', fontSize: '0.7rem', opacity: idx === 0 ? 0.4 : 1 }}
+                                    style={{ opacity: idx === 0 ? 0.4 : 1 }}
                                   >
                                     ▲
                                   </button>
@@ -3164,9 +3132,9 @@ export const PlanningView = () => {
                                     type="button"
                                     onClick={() => handleMoveRank(job, 'down')}
                                     disabled={idx === queuedJobs.length - 1}
-                                    className="btn btn-outline"
+                                    className="btn btn-outline pq-rank-btn"
                                     title="Move Down in Priority Queue"
-                                    style={{ padding: '0.15rem 0.35rem', fontSize: '0.7rem', opacity: idx === queuedJobs.length - 1 ? 0.4 : 1 }}
+                                    style={{ opacity: idx === queuedJobs.length - 1 ? 0.4 : 1 }}
                                   >
                                     ▼
                                   </button>
@@ -3174,15 +3142,7 @@ export const PlanningView = () => {
                                   <select
                                     value={job.manualRank || (idx + 1)}
                                     onChange={(e) => handleSelectRank(job, parseInt(e.target.value))}
-                                    className="input-field"
-                                    style={{
-                                      padding: '0.15rem 0.35rem',
-                                      fontSize: '0.75rem',
-                                      fontWeight: '800',
-                                      color: 'var(--accent-primary)',
-                                      width: '64px',
-                                      cursor: 'pointer'
-                                    }}
+                                    className="input-field pq-rank-select"
                                   >
                                     {queuedJobs.map((_, i) => (
                                       <option key={i + 1} value={i + 1}>#{i + 1}</option>
@@ -3193,29 +3153,21 @@ export const PlanningView = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteJob(job)}
-                                  className="btn btn-outline"
+                                  className="btn btn-outline pq-delete-btn"
                                   title="Delete Production Plan"
-                                  style={{
-                                    padding: '0.2rem 0.5rem',
-                                    fontSize: '0.72rem',
-                                    fontWeight: '800',
-                                    borderColor: 'var(--status-danger-border)',
-                                    color: 'var(--status-danger-text)',
-                                    gap: '0.25rem'
-                                  }}
                                 >
-                                  <Trash2 size={13} />
+                                  <Trash2 size={14} />
                                   <span>Delete</span>
                                 </button>
                               </>
                             ) : (
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexWrap: 'wrap', gap: '0.4rem' }}>
                                 <span style={{
                                   fontSize: '0.75rem',
                                   fontWeight: '800',
                                   color: 'var(--accent-text)',
                                   backgroundColor: 'var(--bg-subtle)',
-                                  padding: '0.2rem 0.5rem',
+                                  padding: '0.25rem 0.55rem',
                                   borderRadius: 'var(--radius-sm)'
                                 }}>
                                   Queue Rank: #{job.manualRank || (idx + 1)}

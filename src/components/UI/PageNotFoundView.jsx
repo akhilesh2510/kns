@@ -46,7 +46,7 @@ export const PageNotFoundView = ({ onGoHome }) => {
           style={{ marginTop: '0.5rem', padding: '0.55rem 1.4rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
         >
           <Compass size={16} />
-          <span>Return to Dashboard</span>
+          <span>Return to Home Page</span>
         </button>
       )}
     </div>

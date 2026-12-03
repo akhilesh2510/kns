@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth, USER_CREDENTIALS } from '../../context/AuthContext';
+import { clearUrlRouteState } from '../../utils/navigation';
 import './LoginView.css';
 import { 
   Factory, 
@@ -28,6 +29,20 @@ export const LoginView = ({ theme, toggleTheme }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Ensure URL remains clean without stale hashes or queries on the login/role-selection screen
+  useEffect(() => {
+    clearUrlRouteState();
+    const handlePopState = () => {
+      clearUrlRouteState();
+    };
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handlePopState);
+    };
+  }, []);
 
   // When user clicks "Sign In" on a role card, prompt for password authentication
   const handleSelectRole = (cred) => {

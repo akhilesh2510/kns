@@ -31,37 +31,53 @@ export const OrderProvider = ({ children }) => {
   const { products, inwardLogs, adjustStock, deductStockForProduction } = useInventory();
 
   // ── CUSTOMERS DIRECTORY WITH NUMBER, GST & ADDRESS PICKUP ────────────────────
-  const [customers, setCustomers] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_customers_v2') || localStorage.getItem('inventory_app_customers_v1');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 800) return parsed;
-      } catch (e) {}
-    }
-    return CUSTOMER_MASTER_DATA;
-  });
+  const [customers, setCustomers] = useState(() => CUSTOMER_MASTER_DATA);
+  const [orders, setOrders] = useState([]);
+  const [dailyDispatchLogs, setDailyDispatchLogs] = useState([]);
 
-  const [orders, setOrders] = useState(() => {
-    const saved = localStorage.getItem('kashi_nath_steel_orders_v5') || localStorage.getItem('ispat_steel_orders_v4');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to parse saved orders:', e);
-      }
-    }
-    return INITIAL_ORDERS;
-  });
-
-  // Synchronize orders directly with MongoDB Atlas whenever latestDbData updates
+  // Synchronize orders & derived dispatch logs directly with MongoDB Atlas whenever latestDbData updates
   useEffect(() => {
     if (!latestDbData || !latestDbData.isConnected) return;
     if (Array.isArray(latestDbData.orders)) {
-      setOrders(latestDbData.orders.map(o => ({
+      const normalizedOrders = latestDbData.orders.map(o => ({
         ...o,
         id: o.orderId || o._id || o.id,
-      })));
+      }));
+      setOrders(normalizedOrders);
+
+      const derivedDispatches = [];
+      normalizedOrders.forEach(o => {
+        if (Array.isArray(o.dispatches) && o.dispatches.length > 0) {
+          o.dispatches.forEach(d => {
+            derivedDispatches.push({
+              id: d.dispatchId || `${o.id}-${d.dispatchedAt}`,
+              dispatchId: d.dispatchId || o.id,
+              orderId: o.id,
+              customerName: o.customerName,
+              vehicleNo: d.vehicleDetails?.vehicleNo || '-',
+              ewayBillNo: d.vehicleDetails?.ewayBillNo || '-',
+              totalMT: d.consignmentTotalMT || 0,
+              totalValue: d.consignmentTotalValue || 0,
+              dispatchedAt: d.dispatchedAt,
+              date: d.dispatchedAt ? String(d.dispatchedAt).slice(0, 10) : '',
+            });
+          });
+        } else if (o.status === 'Dispatched' || o.status === 'Completed') {
+          derivedDispatches.push({
+            id: o.id,
+            dispatchId: o.id,
+            orderId: o.id,
+            customerName: o.customerName,
+            vehicleNo: o.vehicleDetails?.vehicleNo || '-',
+            ewayBillNo: o.vehicleDetails?.ewayBillNo || '-',
+            totalMT: (o.items || []).reduce((s, i) => s + (parseFloat(i.quantity) || 0), 0),
+            totalValue: parseFloat(o.totalAmount) || 0,
+            dispatchedAt: o.dispatchedAt || o.updatedAt || o.createdAt,
+            date: (o.dispatchedAt || o.updatedAt || o.createdAt || '').slice(0, 10),
+          });
+        }
+      });
+      setDailyDispatchLogs(derivedDispatches);
     }
     if (Array.isArray(latestDbData.customers) && latestDbData.customers.length > 0) {
       setCustomers(latestDbData.customers);
@@ -69,34 +85,6 @@ export const OrderProvider = ({ children }) => {
       setCustomers(prev => (prev && prev.length >= 800 ? prev : CUSTOMER_MASTER_DATA));
     }
   }, [latestDbData]);
-
-  // ── DAILY DISPATCH LOGS (Requirement 4) ──────────────────────────────────────
-  const [dailyDispatchLogs, setDailyDispatchLogs] = useState(() => {
-    const saved = localStorage.getItem('inventory_app_daily_dispatch_logs_v1');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          // Strictly retain real user dispatch records; filter out any legacy mock dispatches
-          return parsed.filter(l => !String(l.id || '').startsWith('disp-log-'));
-        }
-      } catch (e) {}
-    }
-    return [];
-  });
-
-  useEffect(() => {
-    localStorage.setItem('kashi_nath_steel_orders_v5', JSON.stringify(orders));
-  }, [orders]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_customers_v2', JSON.stringify(customers));
-    localStorage.setItem('inventory_app_customers_v1', JSON.stringify(customers));
-  }, [customers]);
-
-  useEffect(() => {
-    localStorage.setItem('inventory_app_daily_dispatch_logs_v1', JSON.stringify(dailyDispatchLogs));
-  }, [dailyDispatchLogs]);
 
   // ── CUSTOMER MANAGEMENT & AUTO-PICKUP HELPERS ────────────────────────────────
   const getCustomerByNumber = (customerNumber) => {
