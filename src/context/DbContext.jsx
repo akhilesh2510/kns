@@ -8,6 +8,7 @@ export const DbProvider = ({ children }) => {
   const { isAuthenticated, currentUser } = useAuth();
   const inFlightDbFetchRef = useRef(null);
   const inFlightRejectedFetchRef = useRef(null);
+  const inFlightRejectedCountRef = useRef(null);
   const inFlightApprovalFetchRef = useRef(null);
   // Stored MongoDB URI (fallback or env)
   const [dbUri, setDbUri] = useState(() => {
@@ -38,6 +39,8 @@ export const DbProvider = ({ children }) => {
   // Dedicated MongoDB-backed Approval Queue, Rejected Orders, & Audit Logs state
   const [approvalQueue, setApprovalQueue] = useState([]);
   const [rejectedOrders, setRejectedOrders] = useState([]);
+  const [rejectedCount, setRejectedCount] = useState(null);
+  const [isDbLoading, setIsDbLoading] = useState(() => Boolean(isAuthenticated && getStoredAuthToken()));
   const [latestDbData, setLatestDbData] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
 
@@ -71,6 +74,7 @@ export const DbProvider = ({ children }) => {
     }
 
     const requestPromise = (async () => {
+      setIsDbLoading(true);
       try {
         const { res, data } = await safeFetchJson(apiUrl('/api/db/data'), {
           headers: getAuthHeaders(),
@@ -88,6 +92,7 @@ export const DbProvider = ({ children }) => {
             setApprovalQueue(data.approvalQueue || []);
             if (Array.isArray(data.rejectedOrders)) {
               setRejectedOrders(data.rejectedOrders);
+              setRejectedCount(data.rejectedOrders.filter((r) => r.status === 'rejected' || !r.status).length);
             }
 
             // Build confirmed in-db map from actual database documents
@@ -124,6 +129,7 @@ export const DbProvider = ({ children }) => {
         }));
       } finally {
         inFlightDbFetchRef.current = null;
+        setIsDbLoading(false);
       }
       return null;
     })();
@@ -259,7 +265,9 @@ export const DbProvider = ({ children }) => {
         if (data.rejectedOrder) {
           setRejectedOrders((prev) => {
             const filtered = prev.filter((r) => r.rejectedId !== data.rejectedOrder.rejectedId);
-            return [data.rejectedOrder, ...filtered];
+            const next = [data.rejectedOrder, ...filtered];
+            setRejectedCount(next.filter((r) => r.status === 'rejected' || !r.status).length);
+            return next;
           });
         }
         showToast({
@@ -301,6 +309,31 @@ export const DbProvider = ({ children }) => {
   }, []);
 
   // ── REJECTED ORDERS QUEUE METHODS (MongoDB-Backed) ────────────────────────
+  const fetchRejectedCount = useCallback(async () => {
+    if (!isAuthenticated || !getStoredAuthToken()) return null;
+    if (inFlightRejectedCountRef.current) return inFlightRejectedCountRef.current;
+
+    const promise = (async () => {
+      try {
+        const { res, data } = await safeFetchJson(apiUrl('/api/db/rejected-orders/count'), {
+          headers: getAuthHeaders(),
+        });
+        if (res.ok && data?.success && typeof data.count === 'number') {
+          setRejectedCount(data.count);
+          return data.count;
+        }
+      } catch {
+        // Fallback to full list fetch if count endpoint fails
+      } finally {
+        inFlightRejectedCountRef.current = null;
+      }
+      return null;
+    })();
+
+    inFlightRejectedCountRef.current = promise;
+    return promise;
+  }, [isAuthenticated]);
+
   const fetchRejectedOrders = useCallback(async () => {
     if (!isAuthenticated || !getStoredAuthToken()) return [];
     if (inFlightRejectedFetchRef.current) return inFlightRejectedFetchRef.current;
@@ -311,8 +344,14 @@ export const DbProvider = ({ children }) => {
           headers: getAuthHeaders(),
         });
         if (res.ok && data?.success) {
-          setRejectedOrders(data.rejectedOrders || []);
-          return data.rejectedOrders || [];
+          const list = data.rejectedOrders || [];
+          setRejectedOrders(list);
+          setRejectedCount(
+            typeof data.activeRejectedCount === 'number'
+              ? data.activeRejectedCount
+              : list.filter((r) => r.status === 'rejected' || !r.status).length
+          );
+          return list;
         }
         throw new Error(data?.message || `Failed to fetch rejected requests (HTTP ${res.status})`);
       } finally {
@@ -360,9 +399,11 @@ export const DbProvider = ({ children }) => {
         body: JSON.stringify({ rejectedId, updatedOrderData, ...meta }),
       });
       if (res.ok && data?.success) {
-        setRejectedOrders((prev) =>
-          prev.map((r) => (r.rejectedId === rejectedId ? { ...r, status: 'resubmitted' } : r))
-        );
+        setRejectedOrders((prev) => {
+          const next = prev.map((r) => (r.rejectedId === rejectedId ? { ...r, status: 'resubmitted' } : r));
+          setRejectedCount(next.filter((r) => r.status === 'rejected' || !r.status).length);
+          return next;
+        });
         if (data.approvalRequest) {
           setApprovalQueue((prev) => [data.approvalRequest, ...prev]);
         }
@@ -422,6 +463,8 @@ export const DbProvider = ({ children }) => {
     if (!isAuthenticated || !getStoredAuthToken()) {
       setApprovalQueue([]);
       setRejectedOrders([]);
+      setRejectedCount(null);
+      setIsDbLoading(false);
       setLatestDbData(null);
       setAuditLogs([]);
       setDbLogs([]);
@@ -431,6 +474,10 @@ export const DbProvider = ({ children }) => {
     }
 
     let cancelled = false;
+    if (['Admin', 'Purchase', 'Manager'].includes(currentUser?.role)) {
+      void fetchRejectedCount();
+    }
+
     fetchDbData().then(() => {
       if (!cancelled) {
         fetchAuditLogs();
@@ -440,7 +487,7 @@ export const DbProvider = ({ children }) => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, currentUser?.role, fetchDbData, fetchAuditLogs]);
+  }, [isAuthenticated, currentUser?.role, fetchDbData, fetchRejectedCount, fetchAuditLogs]);
 
   // Push local items to MongoDB
   const syncLocalToDb = async (localData) => {
@@ -832,6 +879,9 @@ export const DbProvider = ({ children }) => {
         setApprovalQueue,
         rejectedOrders,
         setRejectedOrders,
+        rejectedCount,
+        isDbLoading,
+        fetchRejectedCount,
         latestDbData,
         fetchApprovalQueue,
         submitApprovalRequest,

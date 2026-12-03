@@ -23,7 +23,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
   const { metrics: orderMetrics } = useOrders();
   const { purchaseOrders = [] } = usePurchaseOrders();
   const { currentUser, isAdmin, isPurchase, canViewReports, canAccessRejectedOrders, canViewPurchaseOrders } = useAuth();
-  const { approvalQueue = [], rejectedOrders = [] } = useDb();
+  const { approvalQueue = [], rejectedOrders = [], rejectedCount = null, isDbLoading = false } = useDb();
 
   const isPendingApproval = (r) => r && (r.status === 'pending' || r.status === 'PENDING_ADMIN_APPROVAL' || !r.status);
 
@@ -40,7 +40,13 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
   const pendingPlanningCount = approvalQueue.filter(r => r.requestType === 'PRODUCTION_PLAN' && isPendingApproval(r)).length;
 
   const totalPendingApprovals = (approvalQueue || []).filter(isPendingApproval).length;
-  const totalRejectedOrders = (rejectedOrders || []).filter(r => r.status === 'rejected' || !r.status).length;
+  const fallbackRejectedCount = (rejectedOrders || []).filter(r => r.status === 'rejected' || !r.status).length;
+  const effectiveRejectedCount =
+    typeof rejectedCount === 'number'
+      ? rejectedCount
+      : isDbLoading
+      ? null
+      : fallbackRejectedCount;
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -55,14 +61,14 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
       id: 'rejected_orders',
       label: 'Rejected Requests',
       icon: RotateCcw,
-      badge: totalRejectedOrders > 0 ? totalRejectedOrders : undefined,
-      badgeColor: totalRejectedOrders > 0 ? 'var(--status-danger-text)' : undefined
+      badge: effectiveRejectedCount === null ? '...' : effectiveRejectedCount > 0 ? effectiveRejectedCount : undefined,
+      badgeColor: effectiveRejectedCount === null ? 'var(--text-muted)' : effectiveRejectedCount > 0 ? 'var(--status-danger-text)' : undefined
     }] : []),
     {
       id: 'inventory',
       label: 'Inventory Items',
       icon: Package,
-      badge: metrics.totalProductsCount,
+      badge: isDbLoading && metrics.totalProductsCount === 0 ? '...' : metrics.totalProductsCount,
     },
     { 
       id: 'orders', 

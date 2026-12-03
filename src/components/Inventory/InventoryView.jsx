@@ -40,14 +40,15 @@ import {
   Layers,
   Scissors,
   Eye,
-  Recycle
+  Recycle,
+  Loader2
 } from 'lucide-react';
 import { SheetsStockRegister } from './SheetsStockRegister';
 
 export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
   const { products, categories, inwardLogs, archivedCoils = [], addProduct, updateProduct, deleteProduct, adjustStock, restoreCoilStock } = useInventory();
   const { currentUser, hasPermission, isAdmin, isManager, isWorker, canEditInventory, showAccessRestricted, canDownloadPdf } = useAuth();
-  const { showToast, submitApprovalRequest } = useDb();
+  const { showToast, submitApprovalRequest, isDbLoading = false } = useDb();
   const { prompt, confirm } = useDialog();
 
   // Filter Controls State
@@ -797,7 +798,17 @@ export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
                 </tr>
               </thead>
               <tbody>
-                {filteredProducts.length === 0 ? (
+                {isDbLoading && products.length === 0 ? (
+                  <tr>
+                    <td colSpan={(activeStockTab === 'sheets' || activeStockTab === 'slits' ? (canViewCost ? 10 : 9) : (canViewCost ? 9 : 8))} style={{ textAlign: 'center', padding: '3.5rem 1rem' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.75rem' }}>
+                        <Loader2 size={28} className="spin" color="var(--accent-primary)" />
+                        <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>Loading Inventory...</strong>
+                        <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>Fetching latest stock records from MongoDB.</span>
+                      </div>
+                    </td>
+                  </tr>
+                ) : filteredProducts.length === 0 ? (
                   <tr>
                     <td colSpan={(activeStockTab === 'sheets' || activeStockTab === 'slits' ? (canViewCost ? 10 : 9) : (canViewCost ? 9 : 8))} style={{ textAlign: 'center', padding: '3.5rem 1rem' }}>
                       <div style={{

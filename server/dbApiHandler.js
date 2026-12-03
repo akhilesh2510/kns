@@ -640,7 +640,6 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       const canSeeRejected = sessionUser && ['Admin', 'Purchase', 'Manager'].includes(sessionUser.role);
 
       const m = await connectDB(currentUri);
-      await syncPendingDocsToApprovalQueue();
       const [
         products,
         orders,
@@ -653,17 +652,20 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         approvalQueue,
         rejectedOrders,
       ] = await Promise.all([
-        Product.find({}).sort({ createdAt: -1 }).lean(),
-        Order.find({}).sort({ createdAt: -1 }).lean(),
-        PurchaseOrder.find({}).sort({ createdAt: -1 }).lean(),
-        Customer.find({}).lean(),
-        Vendor.find({}).lean(),
-        InwardLog.find({}).sort({ createdAt: -1 }).lean(),
-        ProductionLog.find({}).sort({ createdAt: -1 }).lean(),
-        SheetsLedger.find({}).sort({ createdAt: -1 }).lean(),
-        ApprovalQueue.find({ status: PENDING_STATUS_QUERY }).sort({ requestedAt: -1 }).lean(),
+        Product.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+        Order.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+        PurchaseOrder.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+        Customer.find({}).select('-__v').lean(),
+        Vendor.find({}).select('-__v').lean(),
+        InwardLog.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+        ProductionLog.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+        SheetsLedger.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+        ApprovalQueue.find({ status: PENDING_STATUS_QUERY }).select('-__v').sort({ requestedAt: -1 }).lean(),
         canSeeRejected
-          ? RejectedOrder.find({ status: { $in: ['rejected', 'resubmitted'] } }).sort({ rejectedAt: -1 }).lean()
+          ? RejectedOrder.find({ status: { $in: ['rejected', 'resubmitted'] } })
+              .select('-revisionHistory -__v')
+              .sort({ rejectedAt: -1 })
+              .lean()
           : Promise.resolve([]),
       ]);
 
@@ -2633,6 +2635,50 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
   // 🔄 REJECTED ORDERS QUEUE ENDPOINTS (/api/db/rejected-orders/*)
   // ============================================================================
   const canAccessRejectedRole = (role) => ['Admin', 'Purchase', 'Manager'].includes(role);
+
+  if (url === '/api/db/rejected-orders/count' && method === 'GET') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, {
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Authentication required to view rejected orders count.',
+      });
+    }
+    if (!canAccessRejectedRole(sessionUser.role)) {
+      return jsonResult(403, {
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'Access denied: Only Admin and Purchase roles can access Rejected Requests.',
+      });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(200, { success: true, count: 0, resubmittedCount: 0 });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const qStart = Date.now();
+      const [count, resubmittedCount] = await Promise.all([
+        RejectedOrder.countDocuments({ status: 'rejected' }),
+        RejectedOrder.countDocuments({ status: 'resubmitted' }),
+      ]);
+      return jsonResult(200, {
+        success: true,
+        count,
+        resubmittedCount,
+        queryTimeMs: Date.now() - qStart,
+      });
+    } catch (err) {
+      return jsonResult(500, {
+        success: false,
+        error: err.message,
+        message: `Failed to fetch rejected requests count: ${err.message}`,
+      });
+    }
+  }
 
   if (url === '/api/db/rejected-orders' && method === 'GET') {
     const sessionUser = getAuthenticatedUser(headers);
