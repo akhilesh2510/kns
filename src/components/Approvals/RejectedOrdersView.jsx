@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   RotateCcw,
   Search,
@@ -18,6 +18,7 @@ import {
   Clock,
   Trash2,
   Filter,
+  Loader2,
 } from 'lucide-react';
 import { useDb } from '../../context/DbContext';
 import { useAuth } from '../../context/AuthContext';
@@ -130,7 +131,7 @@ const getTypeBadgeStyle = (requestType, moduleName) => {
 
 export const RejectedOrdersView = () => {
   const { rejectedOrders = [], approvalQueue = [], fetchRejectedOrders, fetchApprovalQueue, fetchDbData, resubmitRejectedOrder } = useDb();
-  const { canAccessRejectedOrders, isAdmin } = useAuth();
+  const { canAccessRejectedOrders, isAuthenticated, currentUser, isAdmin } = useAuth();
 
   const [selectedType, setSelectedType] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('rejected'); // Default to showing items needing correction
@@ -138,6 +139,8 @@ export const RejectedOrdersView = () => {
   const [sortOrder, setSortOrder] = useState('newest');
   const [dateFilter, setDateFilter] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [editingOrder, setEditingOrder] = useState(null);
   const [detailTarget, setDetailTarget] = useState(null);
 
@@ -146,17 +149,24 @@ export const RejectedOrdersView = () => {
   const [deleteResubmitNotes, setDeleteResubmitNotes] = useState('');
   const [isSubmittingDeleteResubmit, setIsSubmittingDeleteResubmit] = useState(false);
 
-  if (!canAccessRejectedOrders) {
-    return (
-      <div className="glass-card" style={{ padding: '3rem 1.5rem', textAlign: 'center' }}>
-        <ShieldAlert size={42} color="var(--status-danger-text)" style={{ marginBottom: '0.75rem' }} />
-        <h3 style={{ color: 'var(--status-danger-text)', fontWeight: '800' }}>Access Restricted</h3>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
-          Only Administrator and Purchase roles are authorized to view or edit rejected requests.
-        </p>
-      </div>
-    );
-  }
+  const loadRejectedData = useCallback(async () => {
+    if (!isAuthenticated || !canAccessRejectedOrders) return;
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      await fetchRejectedOrders();
+    } catch (err) {
+      setLoadError(err?.message || 'Failed to load rejected requests from server.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [isAuthenticated, canAccessRejectedOrders, fetchRejectedOrders]);
+
+  useEffect(() => {
+    if (isAuthenticated && canAccessRejectedOrders) {
+      loadRejectedData();
+    }
+  }, [isAuthenticated, canAccessRejectedOrders, currentUser?.role, loadRejectedData]);
 
   const allRejectedList = rejectedOrders || [];
 
@@ -219,9 +229,11 @@ export const RejectedOrdersView = () => {
           }
         }
 
-        // Date Filter
+        // Date Filter (IST business date)
         if (dateFilter) {
-          const rejDay = r.rejectedAt ? new Date(r.rejectedAt).toISOString().slice(0, 10) : '';
+          const rejDay = r.rejectedAt
+            ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(r.rejectedAt))
+            : '';
           if (rejDay !== dateFilter) return false;
         }
 
@@ -253,10 +265,11 @@ export const RejectedOrdersView = () => {
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
+    setLoadError('');
     try {
-      await fetchRejectedOrders();
-      await fetchApprovalQueue();
-      await fetchDbData();
+      await Promise.all([fetchRejectedOrders(), fetchApprovalQueue()]);
+    } catch (err) {
+      setLoadError(err?.message || 'Failed to refresh rejected requests.');
     } finally {
       setIsRefreshing(false);
     }
@@ -281,6 +294,18 @@ export const RejectedOrdersView = () => {
       setIsSubmittingDeleteResubmit(false);
     }
   };
+
+  if (!canAccessRejectedOrders) {
+    return (
+      <div className="glass-card" style={{ padding: '3rem 1.5rem', textAlign: 'center' }}>
+        <ShieldAlert size={42} color="var(--status-danger-text)" style={{ marginBottom: '0.75rem' }} />
+        <h3 style={{ color: 'var(--status-danger-text)', fontWeight: '800' }}>Access Restricted</h3>
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+          Only Administrator and Purchase roles are authorized to view or edit rejected requests.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="aq-root">
@@ -421,7 +446,30 @@ export const RejectedOrdersView = () => {
       </div>
 
       {/* Rejected Requests List */}
-      {visibleOrders.length === 0 ? (
+      {isLoading && allRejectedList.length === 0 ? (
+        <div className="glass-card aq-empty-state">
+          <Loader2 size={28} className="spin" color="var(--accent-primary)" />
+          <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: 'var(--text-primary)', margin: 0 }}>
+            Loading Rejected Requests...
+          </h3>
+          <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', maxWidth: '420px' }}>
+            Fetching the latest rejected requests from the database.
+          </p>
+        </div>
+      ) : loadError && allRejectedList.length === 0 ? (
+        <div className="glass-card aq-empty-state">
+          <AlertTriangle size={28} color="var(--status-danger-text)" />
+          <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: 'var(--status-danger-text)', margin: 0 }}>
+            Unable to Load Rejected Requests
+          </h3>
+          <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', maxWidth: '420px' }}>
+            {loadError}
+          </p>
+          <button type="button" onClick={handleRefresh} className="btn btn-primary" style={{ marginTop: '0.5rem' }}>
+            <RefreshCw size={14} /> Retry
+          </button>
+        </div>
+      ) : visibleOrders.length === 0 ? (
         <div className="glass-card aq-empty-state">
           <div
             style={{

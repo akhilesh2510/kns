@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { AuthProvider } from './context/AuthContext';
 import { InventoryProvider } from './context/InventoryContext';
@@ -25,12 +25,50 @@ import { DbStatusModal } from './components/DB/DbStatusModal';
 import { LoginView } from './components/Auth/LoginView';
 import { AccessRestrictedAlert } from './components/UI/AccessRestrictedAlert';
 import { PageNotFoundView } from './components/UI/PageNotFoundView';
-import { parseTabFromUrl } from './utils/navigation';
+import { getStoredAuthToken } from './utils/api';
+import { 
+  parseTabFromUrl, 
+  getDefaultTabForRole, 
+  isTabPermittedForRole, 
+  clearUrlRouteState 
+} from './utils/navigation';
 
 function AppContent() {
   const { isDbModalOpen, setIsDbModalOpen } = useDb();
-  const { isAuthenticated, isAdmin, canDownloadPdf, canViewReports, canAccessRejectedOrders } = useAuth();
-  const [activeTab, setActiveTab] = useState(() => parseTabFromUrl());
+  const { 
+    isAuthenticated, 
+    currentUser, 
+    isAdmin, 
+    isPurchase, 
+    canDownloadPdf, 
+    canViewReports, 
+    canAccessRejectedOrders,
+    canViewPurchaseOrders,
+    showAccessRestricted 
+  } = useAuth();
+
+  // Track previous authentication state to detect fresh logins
+  const prevAuthRef = useRef(isAuthenticated);
+
+  // Initialize activeTab based on current auth session and permitted route
+  const [activeTab, setActiveTab] = useState(() => {
+    const hasAuth = localStorage.getItem('inventory_app_is_authenticated_v1') === 'true' && Boolean(getStoredAuthToken());
+    let savedUser = null;
+    try {
+      const rawUser = localStorage.getItem('inventory_app_user');
+      if (rawUser) savedUser = JSON.parse(rawUser);
+    } catch {}
+
+    if (hasAuth && savedUser) {
+      const urlTab = parseTabFromUrl();
+      if (urlTab && isTabPermittedForRole(urlTab, savedUser.role)) {
+        return urlTab;
+      }
+      return getDefaultTabForRole(savedUser.role);
+    }
+    return null;
+  });
+
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('inventory_app_theme') || 'dark';
   });
@@ -41,34 +79,95 @@ function AppContent() {
     initGlobalErrorHandlers();
   }, []);
 
-  // Synchronize activeTab with URL hash/history
+  // Handle fresh login: redirect user to their role-specific canonical default landing page
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (!prevAuthRef.current && isAuthenticated) {
+      const landingTab = getDefaultTabForRole(currentUser?.role);
+      setActiveTab(landingTab);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', `#${landingTab}`);
+      }
+    } else if (prevAuthRef.current && !isAuthenticated) {
+      // User logged out: clear tab and strip protected hash/query from URL
+      setActiveTab(null);
+      clearUrlRouteState();
+    }
+    prevAuthRef.current = isAuthenticated;
+  }, [isAuthenticated, currentUser?.role]);
+
+  // Ensure clean URL when unauthenticated (e.g. initial visit or logout)
+  useEffect(() => {
+    if (!isAuthenticated) {
+      clearUrlRouteState();
+    }
+  }, [isAuthenticated]);
+
+  // Synchronize activeTab with URL hash/history when authenticated
+  useEffect(() => {
+    if (isAuthenticated && activeTab && typeof window !== 'undefined') {
       const targetHash = `#${activeTab}`;
       if (window.location.hash !== targetHash) {
         window.history.replaceState(null, '', targetHash);
       }
     }
-  }, [activeTab]);
+  }, [isAuthenticated, activeTab]);
+
+  // Centralized Route Guard: ensure active tab is permitted for the current user's role
+  useEffect(() => {
+    if (!isAuthenticated || !activeTab) return;
+    if (!isTabPermittedForRole(activeTab, currentUser?.role)) {
+      const defaultTab = getDefaultTabForRole(currentUser?.role);
+      showAccessRestricted(
+        `Your role (${currentUser?.role || 'User'}) does not have permission to access the requested module.`,
+        'Access Restricted'
+      );
+      setActiveTab(defaultTab);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', `#${defaultTab}`);
+      }
+    }
+  }, [activeTab, isAuthenticated, currentUser?.role, showAccessRestricted]);
 
   // Listen for direct URL, back/forward, and hash navigation
   useEffect(() => {
     const handleUrlChange = () => {
-      setActiveTab(parseTabFromUrl());
+      if (!isAuthenticated) {
+        clearUrlRouteState();
+        return;
+      }
+
+      const urlTab = parseTabFromUrl();
+      if (!urlTab) {
+        const defaultTab = getDefaultTabForRole(currentUser?.role);
+        setActiveTab(defaultTab);
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', `#${defaultTab}`);
+        }
+        return;
+      }
+
+      if (isTabPermittedForRole(urlTab, currentUser?.role)) {
+        setActiveTab(urlTab);
+      } else {
+        const defaultTab = getDefaultTabForRole(currentUser?.role);
+        showAccessRestricted(
+          `Your role (${currentUser?.role || 'User'}) does not have permission to access the requested module.`,
+          'Access Restricted'
+        );
+        setActiveTab(defaultTab);
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', `#${defaultTab}`);
+        }
+      }
     };
+
     window.addEventListener('popstate', handleUrlChange);
     window.addEventListener('hashchange', handleUrlChange);
     return () => {
       window.removeEventListener('popstate', handleUrlChange);
       window.removeEventListener('hashchange', handleUrlChange);
     };
-  }, []);
-
-  useEffect(() => {
-    if (activeTab === 'reports' && !canViewReports) {
-      setActiveTab('dashboard');
-    }
-  }, [activeTab, canViewReports]);
+  }, [isAuthenticated, currentUser?.role, showAccessRestricted]);
 
   // Automatically wipe previous orders and inventory on initial load for fresh testing
   useEffect(() => {
@@ -162,7 +261,7 @@ function AppContent() {
               <OrdersView onNavigateToPlanning={() => setActiveTab('planning')} />
             )}
 
-            {activeTab === 'purchase_orders' && (
+            {activeTab === 'purchase_orders' && (isAdmin || isPurchase) && (
               <PurchaseOrdersView />
             )}
 
@@ -170,7 +269,7 @@ function AppContent() {
               <PlanningView />
             )}
 
-            {activeTab === 'approvals' && (
+            {activeTab === 'approvals' && isAdmin && (
               <ApprovalQueueView />
             )}
 
@@ -183,7 +282,7 @@ function AppContent() {
             )}
 
             {!['dashboard', 'inventory', 'orders', 'purchase_orders', 'planning', 'approvals', 'rejected_orders', 'rejected_requests', 'reports'].includes(activeTab) && (
-              <PageNotFoundView onGoHome={() => setActiveTab('dashboard')} />
+              <PageNotFoundView onGoHome={() => setActiveTab(getDefaultTabForRole(currentUser?.role))} />
             )}
           </ErrorBoundary>
         </main>
@@ -199,8 +298,8 @@ function AppContent() {
 
 export default function App() {
   return (
-    <DbProvider>
-      <AuthProvider>
+    <AuthProvider>
+      <DbProvider>
         <DialogProvider>
           <InventoryProvider>
             <OrderProvider>
@@ -210,7 +309,7 @@ export default function App() {
             </OrderProvider>
           </InventoryProvider>
         </DialogProvider>
-      </AuthProvider>
-    </DbProvider>
+      </DbProvider>
+    </AuthProvider>
   );
 }

@@ -182,7 +182,7 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
-  const body = req.method === 'POST' ? await parseJsonBody(req) : {};
+  const body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await parseJsonBody(req) : {};
   const handlerFn = isAuthRoute
     ? handleAuthRequest
     : isLogsRoute

@@ -22,8 +22,8 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
   const { metrics, pendingInwards = [] } = useInventory();
   const { metrics: orderMetrics } = useOrders();
   const { purchaseOrders = [] } = usePurchaseOrders();
-  const { currentUser, isAdmin, canViewReports, canAccessRejectedOrders } = useAuth();
-  const { approvalQueue = [], rejectedOrders = [] } = useDb();
+  const { currentUser, isAdmin, isPurchase, canViewReports, canAccessRejectedOrders, canViewPurchaseOrders } = useAuth();
+  const { approvalQueue = [], rejectedOrders = [], rejectedCount = null, isDbLoading = false } = useDb();
 
   const isPendingApproval = (r) => r && (r.status === 'pending' || r.status === 'PENDING_ADMIN_APPROVAL' || !r.status);
 
@@ -37,77 +37,49 @@ export const Sidebar = ({ activeTab, setActiveTab, isMobileOpen, onClose }) => {
   const pendingPOApprovalCount = purchaseOrders.filter(p => p.status === 'Pending Approval' || p.approvalStatus === 'Pending Approval').length;
   const effectivePOCount = dbPendingPOCount > 0 ? dbPendingPOCount : pendingPOApprovalCount;
 
-  const [pendingPlanningCount, setPendingPlanningCount] = useState(() => {
-    try {
-      const raw = localStorage.getItem('kashi_nath_steel_planning_jobs_v5') || localStorage.getItem('ispat_steel_planning_jobs_v3');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return parsed.filter(j => j.status === 'Pending Approval' || j.approvalStatus === 'Pending Approval').length;
-        }
-      }
-    } catch (e) {}
-    return 0;
-  });
-
-  useEffect(() => {
-    const handleUpdate = () => {
-      try {
-        const raw = localStorage.getItem('kashi_nath_steel_planning_jobs_v5') || localStorage.getItem('ispat_steel_planning_jobs_v3');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            setPendingPlanningCount(parsed.filter(j => j.status === 'Pending Approval' || j.approvalStatus === 'Pending Approval').length);
-            return;
-          }
-        }
-      } catch (e) {}
-      setPendingPlanningCount(0);
-    };
-
-    window.addEventListener('storage', handleUpdate);
-    window.addEventListener('planning_jobs_updated', handleUpdate);
-    return () => {
-      window.removeEventListener('storage', handleUpdate);
-      window.removeEventListener('planning_jobs_updated', handleUpdate);
-    };
-  }, []);
+  const pendingPlanningCount = approvalQueue.filter(r => r.requestType === 'PRODUCTION_PLAN' && isPendingApproval(r)).length;
 
   const totalPendingApprovals = (approvalQueue || []).filter(isPendingApproval).length;
-  const totalRejectedOrders = (rejectedOrders || []).filter(r => r.status === 'rejected' || !r.status).length;
+  const fallbackRejectedCount = (rejectedOrders || []).filter(r => r.status === 'rejected' || !r.status).length;
+  const effectiveRejectedCount =
+    typeof rejectedCount === 'number'
+      ? rejectedCount
+      : isDbLoading
+      ? null
+      : fallbackRejectedCount;
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    {
+    ...(isAdmin ? [{
       id: 'approvals',
       label: 'Approval Orders',
       icon: ShieldCheck,
       badge: totalPendingApprovals > 0 ? totalPendingApprovals : undefined,
       badgeColor: totalPendingApprovals > 0 ? 'var(--cta-text)' : undefined
-    },
+    }] : []),
     ...(canAccessRejectedOrders ? [{
       id: 'rejected_orders',
       label: 'Rejected Requests',
       icon: RotateCcw,
-      badge: totalRejectedOrders > 0 ? totalRejectedOrders : undefined,
-      badgeColor: totalRejectedOrders > 0 ? 'var(--status-danger-text)' : undefined
+      badge: effectiveRejectedCount === null ? '...' : effectiveRejectedCount > 0 ? effectiveRejectedCount : undefined,
+      badgeColor: effectiveRejectedCount === null ? 'var(--text-muted)' : effectiveRejectedCount > 0 ? 'var(--status-danger-text)' : undefined
     }] : []),
     {
       id: 'inventory',
       label: 'Inventory Items',
       icon: Package,
-      badge: metrics.totalProductsCount,
+      badge: isDbLoading && metrics.totalProductsCount === 0 ? '...' : metrics.totalProductsCount,
     },
     { 
       id: 'orders', 
       label: 'Order Pipeline', 
       icon: ShoppingBag, 
     },
-    { 
+    ...(canViewPurchaseOrders ? [{ 
       id: 'purchase_orders', 
       label: 'Purchase Orders', 
       icon: FileCheck,
-    },
+    }] : []),
     { 
       id: 'planning', 
       label: 'Production Planning', 

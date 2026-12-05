@@ -180,6 +180,30 @@ const ProductSchema = new mongoose.Schema(
       default: '',
     },
 
+    // Production traceability & idempotency key (prevents duplicate stock creation on retries)
+    jobId: {
+      type: String,
+      trim: true,
+      index: true,
+      default: '',
+    },
+    sourceCoilNo: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    sourceCoilId: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    productionOutputKey: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
+    },
+
     remarks: {
       type: String,
       trim: true,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal } from '../UI/Modal';
 import { useDb } from '../../context/DbContext';
 import {
@@ -28,8 +28,15 @@ export const DbStatusModal = ({ isOpen, onClose }) => {
     saveMongoUri,
     testConnection,
     fetchDbData,
+    fetchAuditLogs,
     clearDbLogs,
   } = useDb();
+
+  useEffect(() => {
+    if (isOpen && fetchAuditLogs) {
+      fetchAuditLogs();
+    }
+  }, [isOpen, fetchAuditLogs]);
 
   const [inputUri, setInputUri] = useState(dbUri || '');
   const [activeTab, setActiveTab] = useState('logs'); // 'logs' | 'settings'
@@ -488,10 +495,23 @@ export const DbStatusModal = ({ isOpen, onClose }) => {
                               border: `1px solid ${opBadgeStyle.border}`,
                             }}
                           >
-                            {isIns && 'CREATED'}
-                            {isUpd && 'UPDATED'}
-                            {isDel && 'DELETED'}
+                            {log.action || (isIns ? 'CREATED' : isUpd ? 'UPDATED' : isDel ? 'DELETED' : log.operation)}
                           </span>
+
+                          {log.performedBy?.role && (
+                            <span
+                              style={{
+                                fontSize: '0.68rem',
+                                fontWeight: '700',
+                                color: 'var(--accent-text)',
+                                padding: '0.12rem 0.4rem',
+                                borderRadius: '4px',
+                                backgroundColor: 'var(--bg-subtle)',
+                              }}
+                            >
+                              {log.performedBy.name || log.performedBy.role} ({log.performedBy.role})
+                            </span>
+                          )}
 
                           <span
                             style={{
@@ -541,24 +561,35 @@ export const DbStatusModal = ({ isOpen, onClose }) => {
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '700' }}>
-                              Recorded Payload (Snapshot):
+                              Persisted Before / After Audit Snapshot:
                             </span>
                             <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
                               ISO: {log.timestamp}
                             </span>
                           </div>
+                          {log.remarks && (
+                            <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>
+                              <strong>Remarks:</strong> {log.remarks}
+                            </div>
+                          )}
                           <pre
                             style={{
                               fontSize: '0.72rem',
                               color: 'var(--status-success-text)',
                               margin: 0,
-                              maxHeight: '180px',
+                              maxHeight: '220px',
                               overflowY: 'auto',
                               fontFamily: 'monospace',
                               lineHeight: 1.35,
                             }}
                           >
-                            {JSON.stringify(log.payload || {}, null, 2)}
+                            {JSON.stringify(
+                              log.beforeValues !== undefined || log.afterValues !== undefined
+                                ? { before: log.beforeValues ?? null, after: log.afterValues ?? null, relatedIds: log.relatedIds || {} }
+                                : (log.payload || {}),
+                              null,
+                              2
+                            )}
                           </pre>
                         </div>
                       )}

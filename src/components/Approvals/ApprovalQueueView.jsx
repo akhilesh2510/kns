@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -16,6 +16,8 @@ import {
   Calendar,
   FileText,
   Eye,
+  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { useDb } from '../../context/DbContext';
 import { useAuth } from '../../context/AuthContext';
@@ -117,15 +119,36 @@ export const ApprovalQueueView = () => {
     approveApprovalRequest,
     rejectApprovalRequest,
   } = useDb();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isAuthenticated } = useAuth();
   const { confirm, prompt } = useDialog();
 
   const [selectedModule, setSelectedModule] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [sortOrder, setSortOrder] = useState('newest');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [processingId, setProcessingId] = useState(null);
   const [selectedDetailReq, setSelectedDetailReq] = useState(null);
+
+  const loadQueue = useCallback(async () => {
+    if (!isAuthenticated || !isAdmin) return;
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      await fetchApprovalQueue();
+    } catch (err) {
+      setLoadError(err?.message || 'Failed to load approval queue from server.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [isAuthenticated, isAdmin, fetchApprovalQueue]);
+
+  useEffect(() => {
+    if (isAuthenticated && isAdmin) {
+      loadQueue();
+    }
+  }, [isAuthenticated, isAdmin, loadQueue]);
 
   const pendingRequests = useMemo(() => {
     return (approvalQueue || [])
@@ -198,9 +221,12 @@ export const ApprovalQueueView = () => {
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
+    setLoadError('');
     try {
       await fetchApprovalQueue();
       await fetchDbData();
+    } catch (err) {
+      setLoadError(err?.message || 'Failed to refresh approval queue.');
     } finally {
       setIsRefreshing(false);
     }
@@ -272,17 +298,17 @@ export const ApprovalQueueView = () => {
         { label: 'Module', value: req.resolvedModule },
         { label: 'Reference', value: req.referenceId || 'N/A' },
       ],
-      defaultValue: 'Terms or specifications not approved by Admin',
-      placeholder: 'Enter rejection reason...',
+      defaultValue: '',
+      placeholder: 'Explain what needs to be corrected (required)...',
       confirmText: 'Reject Request',
       variant: 'danger',
     });
 
-    if (!reason) return;
+    if (!reason || !String(reason).trim()) return;
 
     setProcessingId(req.requestId);
     try {
-      await rejectApprovalRequest(req.requestId, reason);
+      await rejectApprovalRequest(req.requestId, String(reason).trim());
     } finally {
       setProcessingId(null);
     }
@@ -411,7 +437,30 @@ export const ApprovalQueueView = () => {
       </div>
 
       {/* Approval Requests List */}
-      {visibleRequests.length === 0 ? (
+      {isLoading && pendingRequests.length === 0 ? (
+        <div className="glass-card aq-empty-state">
+          <Loader2 size={28} className="spin" color="var(--accent-primary)" />
+          <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: 'var(--text-primary)', margin: 0 }}>
+            Loading Approval Queue...
+          </h3>
+          <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', maxWidth: '420px' }}>
+            Fetching pending requests from the database.
+          </p>
+        </div>
+      ) : loadError && pendingRequests.length === 0 ? (
+        <div className="glass-card aq-empty-state">
+          <AlertTriangle size={28} color="var(--status-danger-text)" />
+          <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: 'var(--status-danger-text)', margin: 0 }}>
+            Unable to Load Approval Queue
+          </h3>
+          <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', maxWidth: '420px' }}>
+            {loadError}
+          </p>
+          <button type="button" onClick={handleRefresh} className="btn btn-primary" style={{ marginTop: '0.5rem' }}>
+            <RefreshCw size={14} /> Retry
+          </button>
+        </div>
+      ) : visibleRequests.length === 0 ? (
         <div className="glass-card aq-empty-state">
           <div
             style={{

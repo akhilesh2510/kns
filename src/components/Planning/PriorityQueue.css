@@ -1,0 +1,468 @@
+/* ============================================================================
+ * Priority Queue — Responsive Industrial Steel ERP Layout
+ * ============================================================================ */
+
+.pq-column {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
+.pq-panel {
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* 1. Priority Queue Header */
+.pq-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.pq-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
+.pq-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pq-header-btn {
+  padding: 0.35rem 0.65rem !important;
+  font-size: 0.74rem !important;
+  font-weight: 800 !important;
+  gap: 0.3rem !important;
+  min-height: 32px;
+  white-space: nowrap;
+}
+
+.pq-print-btn {
+  color: var(--accent-primary) !important;
+  border-color: var(--accent-glow) !important;
+  background-color: var(--bg-subtle) !important;
+}
+
+/* 2. Active Line Indicator */
+.pq-active-line-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--bg-subtle-border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.pq-active-line-name {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--accent-text);
+  min-width: 0;
+}
+
+.pq-active-line-count {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* 3. Job Cards List & Individual Card */
+.pq-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.pq-job-card {
+  padding: 1rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card-solid);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.pq-job-card--urgent {
+  border: 1.5px solid var(--status-danger-border);
+  box-shadow: 0 2px 10px rgba(239, 68, 68, 0.1);
+}
+
+/* Job Card Header */
+.pq-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.pq-card-id-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pq-rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.65rem;
+  height: 1.65rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  color: var(--btn-primary-text);
+  font-weight: 900;
+  font-size: 0.72rem;
+  flex-shrink: 0;
+}
+
+.pq-job-id {
+  font-weight: 800;
+  font-family: monospace;
+  color: var(--accent-text);
+  font-size: 0.84rem;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pq-card-meta-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pq-meta-badge {
+  font-size: 0.68rem !important;
+  padding: 0.18rem 0.48rem !important;
+  font-weight: 800 !important;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.pq-meta-badge--mono {
+  font-family: monospace;
+}
+
+/* Job Information Two-Column Key-Value Grid */
+.pq-info-box {
+  padding: 0.65rem 0.75rem;
+  background-color: var(--bg-surface-muted);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.pq-info-row {
+  display: grid;
+  grid-template-columns: minmax(115px, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.35rem 0.75rem;
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
+.pq-info-label {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.pq-info-value {
+  color: var(--text-primary);
+  font-weight: 700;
+  text-align: right;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.pq-info-value--mono {
+  color: var(--accent-text);
+  font-family: monospace;
+}
+
+.pq-info-value--success {
+  color: var(--status-success-text);
+}
+
+.pq-info-value--cta {
+  color: var(--cta-text);
+}
+
+/* Sheet Cut / Slit Pattern Outputs Section */
+.pq-outputs-box {
+  padding: 0.6rem 0.75rem;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.pq-outputs-heading {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pq-outputs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.pq-output-item {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem 0.6rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 4px;
+  background-color: var(--bg-surface-muted);
+  font-size: 0.74rem;
+  min-width: 0;
+}
+
+.pq-output-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.pq-output-cell--right {
+  text-align: right;
+}
+
+.pq-output-sublabel {
+  font-size: 0.64rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.pq-output-val {
+  font-family: monospace;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pq-output-val--accent {
+  color: var(--accent-primary);
+}
+
+/* Linked Order Section */
+.pq-linked-order {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.45rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface-muted);
+  border: 1px dashed var(--border-color);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.pq-linked-order strong {
+  color: var(--accent-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Job Card Footer */
+.pq-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.75rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border-color);
+  min-width: 0;
+}
+
+.pq-rank-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.pq-rank-label {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.pq-rank-btn {
+  padding: 0.3rem 0.55rem !important;
+  font-size: 0.74rem !important;
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pq-rank-select {
+  padding: 0.28rem 0.45rem !important;
+  font-size: 0.76rem !important;
+  font-weight: 800 !important;
+  color: var(--accent-primary) !important;
+  width: auto !important;
+  min-width: 68px;
+  min-height: 34px;
+  cursor: pointer;
+}
+
+.pq-delete-btn {
+  padding: 0.35rem 0.65rem !important;
+  font-size: 0.74rem !important;
+  font-weight: 800 !important;
+  border-color: var(--status-danger-border) !important;
+  color: var(--status-danger-text) !important;
+  gap: 0.3rem !important;
+  min-height: 34px;
+  margin-left: auto;
+}
+
+/* ============================================================================
+ * Responsive Breakpoints
+ * ============================================================================ */
+
+@media (max-width: 767px) {
+  .pq-panel {
+    padding: 0.9rem;
+  }
+
+  .pq-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pq-header-actions {
+    width: 100%;
+  }
+
+  .pq-card-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .pq-card-meta-group {
+    width: 100%;
+  }
+
+  .pq-info-row {
+    grid-template-columns: 1fr;
+    gap: 0.1rem;
+  }
+
+  .pq-info-value {
+    text-align: left;
+  }
+
+  .pq-output-item {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pq-output-cell--right {
+    text-align: left;
+    grid-column: 1 / -1;
+  }
+
+  .pq-card-footer {
+    align-items: stretch;
+  }
+
+  .pq-rank-controls {
+    width: 100%;
+  }
+
+  .pq-delete-btn {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .pq-panel {
+    padding: 0.75rem;
+  }
+
+  .pq-job-card {
+    padding: 0.75rem;
+  }
+
+  .pq-job-id {
+    font-size: 0.8rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .pq-header-actions .pq-header-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .pq-rank-btn,
+  .pq-rank-select,
+  .pq-delete-btn {
+    min-height: 38px;
+  }
+}
