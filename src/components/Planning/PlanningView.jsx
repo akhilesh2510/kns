@@ -3,7 +3,7 @@ import { useInventory } from '../../context/InventoryContext';
 import { useOrders } from '../../context/OrderContext';
 import { useDb } from '../../context/DbContext';
 import { useDialog } from '../../context/DialogContext';
-import { formatCurrency, formatDate, cleanDim, getOrderLineItemSKU, isMasterCoil, isScrap, inferMaterialTypeFromGrade } from '../../utils/formatters';
+import { formatCurrency, formatDate, cleanDim, getOrderLineItemSKU, isMasterCoil, isSlitCoil, isScrap, inferMaterialTypeFromGrade } from '../../utils/formatters';
 import { useAuth } from '../../context/AuthContext';
 import { authenticatedFetch } from '../../utils/api';
 import { STEEL_GRADES, STEEL_MATERIAL_TYPES } from '../Inventory/ReceiveStockModal';
@@ -72,15 +72,28 @@ export const PlanningView = () => {
       coilNo: p.coilNo || p.sku || p.id
     }));
 
-  // Master coils currently available in positive stock (empty if no inventory inwarded yet)
-  const availableKCoils = masterCoils;
+  const [processingType, setProcessingType] = useState('Cutting'); // 'Cutting' | 'CTL' | 'Slitting'
+  const isCuttingType = (pt) => pt === 'Cutting' || pt === 'CTL' || pt === 'Cut-to-Length';
+
+  // Master coils + Slit Coils (when CTL is selected) available in positive stock
+  const slitCoilsForCtl = products
+    .filter(p => (p.category === 'Slit Coils' || isSlitCoil(p)) && !isScrap(p) && (parseFloat(p.quantity) || 0) > 0)
+    .map(p => ({
+      ...p,
+      coilNo: p.coilNo || p.sku || p.id,
+      isSlitSource: true,
+    }));
+
+  const availableKCoils = processingType === 'CTL'
+    ? slitCoilsForCtl
+    : isCuttingType(processingType)
+      ? [...masterCoils, ...slitCoilsForCtl]
+      : masterCoils;
 
   // Specific Production Command Directive State
   const [productionCommandInput, setProductionCommandInput] = useState('CMD-PLN-2026-003');
-
-  const [processingType, setProcessingType] = useState('Cutting'); // 'Cutting' (CTL) or 'Slitting'
   const [ctlMachine, setCtlMachine] = useState('Machine 1'); // 'Machine 1', 'Machine 3', 'Machine 4'
-  const [lineViewTab, setLineViewTab] = useState('Cutting'); // Dedicated view tab for ranking Cutting vs Slitting
+  const [lineViewTab, setLineViewTab] = useState('Cutting'); // Dedicated view tab for ranking Cutting/CTL vs Slitting
   const [selectedCoilId, setSelectedCoilId] = useState(availableKCoils[0]?.id || '');
   const [typedCoilNo, setTypedCoilNo] = useState(availableKCoils[0]?.coilNo || '');
   const [masterCoilWeightInput, setMasterCoilWeightInput] = useState(availableKCoils[0]?.quantity || 0);
@@ -437,14 +450,28 @@ export const PlanningView = () => {
     setProductionCommandInput(`CMD-PLN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
   };
 
-  // Check for Direct Production Planning request from Order Pipeline
+  // Check for Direct Production Planning request from Order Pipeline or Slit Coils CTL button
   useEffect(() => {
     const rawOrder = localStorage.getItem('pending_production_order');
     if (rawOrder) {
       try {
         const orderData = JSON.parse(rawOrder);
         setDirectOrderBanner(orderData);
-        if (orderData.orderId) {
+        if (orderData.type === 'CTL_SLIT_COIL') {
+          setProcessingType('CTL');
+          setLineViewTab('Cutting');
+          setSelectedCoilId(orderData.coilId || '');
+          setTypedCoilNo(orderData.coilNo || '');
+          const qty = parseFloat(orderData.quantity) || 0;
+          setMasterCoilWeightInput(qty);
+          setCustomCoilWeightInput(String(qty));
+          setIsSameAsMasterCoil(true);
+          if (orderData.thickness) setCoilThickness(cleanDim(orderData.thickness) || String(orderData.thickness));
+          if (orderData.width) setCoilWidth(cleanDim(orderData.width) || String(orderData.width));
+          if (orderData.grade) setTargetSteelGrade(orderData.grade);
+          if (orderData.materialType) setTargetSteelQuality(orderData.materialType);
+          setProductionCommandInput(`CMD-CTL-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
+        } else if (orderData.orderId) {
           handleSelectOrder(orderData.orderId, orderData);
         }
       } catch (err) {
@@ -852,7 +879,7 @@ export const PlanningView = () => {
 
     const priorityObj = calculatePriority(processingType, coilThickness, coilWidth);
 
-    const isCutting = processingType === 'Cutting';
+    const isCutting = isCuttingType(processingType);
     const finalWeight = isCutting ? totalCuttingWeight : totalSlittingWeightMT;
     const finalPieces = isCutting ? totalCuttingPieces : totalSlitPieces;
 
@@ -1389,9 +1416,11 @@ export const PlanningView = () => {
   };
 
   // DETERMINISTIC PRIORITY RANKING HELPERS (Only Approved Jobs)
+  const matchesLineTab = (pt, tab) => (tab === 'Cutting' ? isCuttingType(pt) : pt === tab);
+
   const getSortedQueuedJobs = (type) => {
     const lineJobs = planningJobs.filter(j => 
-      j.processingType === type && 
+      matchesLineTab(j.processingType, type) && 
       j.status !== 'In Progress' && 
       j.status !== 'Completed' &&
       j.status !== 'Stocked' &&
@@ -2172,31 +2201,42 @@ export const PlanningView = () => {
             {/* Processing Method Selector */}
             <div className="input-group">
               <label className="input-label">Select Processing Line *</label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem' }}>
                 <button
                   type="button"
                   onClick={() => setProcessingType('Cutting')}
                   className={`btn ${processingType === 'Cutting' ? 'btn-primary' : 'btn-outline'}`}
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', padding: '0.5rem 0.4rem', fontSize: '0.8rem' }}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', padding: '0.5rem 0.35rem', fontSize: '0.76rem' }}
                 >
-                  <Scissors size={15} />
-                  <span className="hide-mobile">Cutting (CTL Sheets)</span>
+                  <Scissors size={14} />
+                  <span className="hide-mobile">Cutting (CTL)</span>
                   <span className="show-mobile">Cutting</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProcessingType('CTL')}
+                  className={`btn ${processingType === 'CTL' ? 'btn-primary' : 'btn-outline'}`}
+                  title="Cut-to-Length (CTL) from Slit Coils"
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', padding: '0.5rem 0.35rem', fontSize: '0.76rem' }}
+                >
+                  <Scissors size={14} />
+                  <span className="hide-mobile">Slit Coil CTL</span>
+                  <span className="show-mobile">CTL</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setProcessingType('Slitting')}
                   className={`btn ${processingType === 'Slitting' ? 'btn-primary' : 'btn-outline'}`}
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', padding: '0.5rem 0.4rem', fontSize: '0.8rem' }}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', padding: '0.5rem 0.35rem', fontSize: '0.76rem' }}
                 >
-                  <Layers size={15} />
-                  <span className="hide-mobile">Slitting (Slit Coils)</span>
+                  <Layers size={14} />
+                  <span className="hide-mobile">Slitting Line</span>
                   <span className="show-mobile">Slitting</span>
                 </button>
               </div>
 
               {/* CTL Cutting Machine Selection (Requirement 9: Machine 1, 3, 4) */}
-              {processingType === 'Cutting' && (
+              {isCuttingType(processingType) && (
                 <div style={{ marginTop: '0.65rem' }}>
                   <label className="input-label" style={{ fontSize: '0.74rem', color: 'var(--accent-primary)', fontWeight: '800', marginBottom: '0.35rem' }}>
                     Select CTL Machine *
@@ -2288,7 +2328,7 @@ export const PlanningView = () => {
             {(() => {
               const masterProd = products.find(p => p.id === selectedCoil.id || p.coilNo === coilNoDisplay);
               const availStock = masterProd ? parseFloat(masterProd.quantity) : parseFloat(masterCoilWeightInput) || 0;
-              const reqWeight = processingType === 'Cutting' ? totalCuttingWeight : totalSlittingWeightMT;
+              const reqWeight = isCuttingType(processingType) ? totalCuttingWeight : totalSlittingWeightMT;
               const isExceeded = reqWeight > availStock;
 
               return (
@@ -2463,7 +2503,7 @@ export const PlanningView = () => {
             </div>
 
             {/* MULTI-SIZE CUTTING FORM PARAMETERS */}
-            {processingType === 'Cutting' ? (
+            {isCuttingType(processingType) ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '0.8rem', fontWeight: '800', color: 'var(--text-primary)' }}>
@@ -3008,7 +3048,7 @@ export const PlanningView = () => {
                   <div className="pq-cards-list">
                     {queuedJobs.map((job, idx) => {
                       const isUrgent = job.priority && job.priority.includes('P1');
-                      const isCutting = job.processingType === 'Cutting';
+                      const isCutting = isCuttingType(job.processingType);
 
                       return (
                         <div
@@ -3203,7 +3243,7 @@ export const PlanningView = () => {
             const sortedQueuedJobs = getSortedQueuedJobs(lineViewTab);
             const nextEligibleJob = sortedQueuedJobs[0];
             const lineExecutionJobs = planningJobs.filter(j => 
-              j.processingType === lineViewTab && 
+              matchesLineTab(j.processingType, lineViewTab) && 
               j.status !== 'Pending Approval' &&
               j.approvalStatus !== 'Pending Approval' &&
               j.status !== 'Rejected' &&

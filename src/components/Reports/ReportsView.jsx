@@ -178,14 +178,22 @@ export const ReportsView = () => {
   }, [customerSalesData, customerSearch, customerSort]);
 
   // ── TAB 6: DAILY OPERATIONS AUDIT REPORT ──────────────────────────────────────
-  const todayStr = new Date().toISOString().split('T')[0];
+  const toIstDateStr = (val) => {
+    if (!val) return '';
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return str.slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+  };
+  const todayStr = toIstDateStr(new Date());
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [dailyViewSection, setDailyViewSection] = useState('dispatches'); // 'dispatches' | 'production' | 'inward'
 
   const isDateMatch = (dateStr, targetDate) => {
     if (!targetDate || targetDate === 'all') return true;
     if (!dateStr) return false;
-    return String(dateStr).includes(targetDate);
+    return toIstDateStr(dateStr) === targetDate;
   };
 
   const filteredInward = useMemo(() => {
@@ -193,7 +201,11 @@ export const ReportsView = () => {
   }, [inwardLogs, selectedDate]);
 
   const filteredProduction = useMemo(() => {
-    return (dailyProductionLogs || []).filter(p => isDateMatch(p.date || p.completedAt || p.createdAt, selectedDate));
+    return (dailyProductionLogs || []).filter(p => {
+      const isDone = ['Completed', 'Stocked'].includes(p.status) || p.stockAdded === true;
+      if (!isDone) return false;
+      return isDateMatch(p.completedAt || p.stockedAt || p.date || p.createdAt, selectedDate);
+    });
   }, [dailyProductionLogs, selectedDate]);
 
   const filteredDispatches = useMemo(() => {
@@ -270,7 +282,11 @@ export const ReportsView = () => {
       iconColor: 'var(--accent-text)',
       btnClass: 'btn-primary',
       badgeText: 'Factory Operations',
-      onDownload: () => generateDailyProductionPDF(filteredProduction.length > 0 ? filteredProduction : dailyProductionLogs)
+      onDownload: () => generateDailyProductionPDF(
+        filteredProduction.length > 0
+          ? filteredProduction
+          : (dailyProductionLogs || []).filter(p => ['Completed', 'Stocked'].includes(p.status) || p.stockAdded === true)
+      )
     },
     {
       id: 'daily_dispatch',
@@ -1911,19 +1927,25 @@ export const ReportsView = () => {
                         </td>
                       </tr>
                     ) : (
-                      filteredProduction.map(p => (
-                        <tr key={p.id} style={{ transition: 'background 0.15s ease' }}>
-                          <td style={{ fontWeight: '800', fontFamily: 'monospace', color: 'var(--accent-text)' }}>{p.jobId || p.command}</td>
-                          <td><span className="badge badge-info">{p.processingType}</span></td>
-                          <td>{p.machine || 'Line 1'}</td>
-                          <td style={{ fontFamily: 'monospace' }}>{p.coilNo}</td>
-                          <td>{p.thickness} x {p.width} mm</td>
-                          <td style={{ textAlign: 'right' }}>{(parseFloat(p.inputWeightMT) || 0).toFixed(3)} MT</td>
-                          <td style={{ textAlign: 'right', fontWeight: '800', color: 'var(--status-success-text)' }}>{(parseFloat(p.outputWeightMT) || 0).toFixed(3)} MT</td>
-                          <td style={{ textAlign: 'right', color: 'var(--status-danger-text)' }}>{(parseFloat(p.scrapMT) || 0).toFixed(3)} MT</td>
-                          <td style={{ textAlign: 'center', fontWeight: '800', color: 'var(--status-success-text)' }}>{p.yieldPercent || '98.5'}%</td>
-                        </tr>
-                      ))
+                      filteredProduction.map(p => {
+                        const inMt = parseFloat(p.usedCoilWeight ?? p.inputWeightMT) || 0;
+                        const outMt = parseFloat(p.producedWeightMT ?? p.outputWeight ?? p.outputWeightMT) || 0;
+                        const scrapMt = parseFloat(p.wastageMT ?? p.pendingScrapMT ?? p.scrapMT) || 0;
+                        const yieldPct = p.yieldPercent || (inMt > 0 ? ((outMt / inMt) * 100).toFixed(1) : '0.0');
+                        return (
+                          <tr key={p.id || p._id} style={{ transition: 'background 0.15s ease' }}>
+                            <td style={{ fontWeight: '800', fontFamily: 'monospace', color: 'var(--accent-text)' }}>{p.id || p.jobId || p.command}</td>
+                            <td><span className="badge badge-info">{p.processingType || 'Cutting'}</span></td>
+                            <td>{p.machine || 'Line 1'}</td>
+                            <td style={{ fontFamily: 'monospace' }}>{p.coilNo || '-'}</td>
+                            <td>{p.thickness || '-'} x {p.width || '-'} mm</td>
+                            <td style={{ textAlign: 'right' }}>{inMt.toFixed(3)} MT</td>
+                            <td style={{ textAlign: 'right', fontWeight: '800', color: 'var(--status-success-text)' }}>{outMt.toFixed(3)} MT</td>
+                            <td style={{ textAlign: 'right', color: 'var(--status-danger-text)' }}>{scrapMt.toFixed(3)} MT</td>
+                            <td style={{ textAlign: 'center', fontWeight: '800', color: 'var(--status-success-text)' }}>{yieldPct}%</td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

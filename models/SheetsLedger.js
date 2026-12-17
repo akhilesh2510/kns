@@ -24,6 +24,26 @@ const SheetsLedgerSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    jobId: {
+      type: String,
+      trim: true,
+      index: true,
+      default: '',
+    },
+    transactionRef: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
+    },
+    unitPrice: {
+      type: Number,
+      default: 0,
+    },
+    totalValue: {
+      type: Number,
+      default: 0,
+    },
     materialType: {
       type: String,
       required: true,
