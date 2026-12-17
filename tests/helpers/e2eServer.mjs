@@ -2,6 +2,13 @@ import http from 'node:http';
 import { createServer as createViteServer } from 'vite';
 import { startIsolatedTestDb, stopIsolatedTestDb } from './dbGuard.js';
 import { seedCoil, seedSlitCoil } from './fixtures.js';
+import { Product } from '../../models/Product.js';
+import { PurchaseOrder } from '../../models/PurchaseOrder.js';
+import { ProductionLog } from '../../models/ProductionLog.js';
+import { ApprovalQueue } from '../../models/ApprovalQueue.js';
+import { RejectedOrder } from '../../models/RejectedOrder.js';
+import { SheetsLedger } from '../../models/SheetsLedger.js';
+import { AuditLog } from '../../models/AuditLog.js';
 
 const E2E_PORT = parseInt(process.env.E2E_PORT || '5188', 10);
 
@@ -40,7 +47,33 @@ async function start() {
     appType: 'spa',
   });
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    if (req.url?.startsWith('/api/test/verify-db')) {
+      const [products, purchaseOrders, productionLogs, approvalQueue, rejectedOrders, sheetsLedger, auditLogs] =
+        await Promise.all([
+          Product.find({}).lean(),
+          PurchaseOrder.find({}).lean(),
+          ProductionLog.find({}).lean(),
+          ApprovalQueue.find({}).lean(),
+          RejectedOrder.find({}).lean(),
+          SheetsLedger.find({}).lean(),
+          AuditLog.find({}).lean(),
+        ]);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(
+        JSON.stringify({
+          dbName: 'KNSPL_TESTING',
+          products,
+          purchaseOrders,
+          productionLogs,
+          approvalQueue,
+          rejectedOrders,
+          sheetsLedger,
+          auditLogs,
+        })
+      );
+    }
     vite.middlewares(req, res);
   });
 

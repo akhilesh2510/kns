@@ -159,9 +159,9 @@ export const PlanningView = () => {
   // Selected Master Coil Object & Spec Parsing (must have positive stock)
   const selectedCoil = products.find(p => p.id === selectedCoilId && (parseFloat(p.quantity) || 0) > 0) || availableKCoils[0] || {};
   
-  const sizeParts = (selectedCoil.size || '3.0mm x 1250mm').split('x');
-  const coilThickness = (sizeParts[0] || '3.0mm').replace(/[^\d.]/g, '').trim() || '3.0';
-  const coilWidth = (sizeParts[1] || '1250mm').replace(/[^\d.]/g, '').trim() || '1250';
+  const sizeParts = (selectedCoil.size || '3.0mm x 1250mm').split(/[x×]/i);
+  const coilThickness = String(selectedCoil.thickness || (sizeParts[0] || '3.0mm').replace(/[^\d.]/g, '').trim() || '3.0');
+  const coilWidth = String(selectedCoil.width || (sizeParts[1] || '1250mm').replace(/[^\d.]/g, '').trim() || '1250');
   const coilGrade = selectedCoil.grade || 'IS 2062 E250BR';
   const coilNoDisplay = typedCoilNo.trim() ? (typedCoilNo.toUpperCase().startsWith('K') ? typedCoilNo : `K-${typedCoilNo}`) : (selectedCoil.coilNo || 'None');
 
