@@ -3474,6 +3474,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       const coilQuery = {
         $or: [
           ...(mongoose.Types.ObjectId.isValid(String(job.coilId)) ? [{ _id: job.coilId }] : []),
+          ...(job.coilId && job.coilId !== 'CUSTOM' ? [{ sku: job.coilId }] : []),
           { coilNo: job.coilNo },
           { sku: job.coilNo },
         ],

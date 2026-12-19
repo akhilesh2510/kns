@@ -867,6 +867,7 @@ export const DbProvider = ({ children }) => {
         setIsDbModalOpen,
         showToast,
         fetchDbData,
+        triggerDbSync: fetchDbData,
         testConnection,
         saveMongoUri,
         syncLocalToDb,

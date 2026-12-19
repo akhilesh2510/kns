@@ -163,7 +163,13 @@ export const PlanningView = () => {
   const coilThickness = String(selectedCoil.thickness || (sizeParts[0] || '3.0mm').replace(/[^\d.]/g, '').trim() || '3.0');
   const coilWidth = String(selectedCoil.width || (sizeParts[1] || '1250mm').replace(/[^\d.]/g, '').trim() || '1250');
   const coilGrade = selectedCoil.grade || 'IS 2062 E250BR';
-  const coilNoDisplay = typedCoilNo.trim() ? (typedCoilNo.toUpperCase().startsWith('K') ? typedCoilNo : `K-${typedCoilNo}`) : (selectedCoil.coilNo || 'None');
+  const trimmedTypedCoilNo = typedCoilNo.trim();
+  const matchesKnownCoil =
+    selectedCoil.coilNo?.toLowerCase() === trimmedTypedCoilNo.toLowerCase() ||
+    availableKCoils.some((c) => c.coilNo?.toLowerCase() === trimmedTypedCoilNo.toLowerCase());
+  const coilNoDisplay = trimmedTypedCoilNo
+    ? (matchesKnownCoil || /^(K|SL|SLIT|COIL)/i.test(trimmedTypedCoilNo) ? trimmedTypedCoilNo : `K-${trimmedTypedCoilNo}`)
+    : (selectedCoil.coilNo || 'None');
 
   // Auto-switch to next available positive-stock coil if current selection is depleted/removed
   useEffect(() => {
@@ -466,8 +472,6 @@ export const PlanningView = () => {
           setMasterCoilWeightInput(qty);
           setCustomCoilWeightInput(String(qty));
           setIsSameAsMasterCoil(true);
-          if (orderData.thickness) setCoilThickness(cleanDim(orderData.thickness) || String(orderData.thickness));
-          if (orderData.width) setCoilWidth(cleanDim(orderData.width) || String(orderData.width));
           if (orderData.grade) setTargetSteelGrade(orderData.grade);
           if (orderData.materialType) setTargetSteelQuality(orderData.materialType);
           setProductionCommandInput(`CMD-CTL-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
@@ -1072,7 +1076,7 @@ export const PlanningView = () => {
       }
 
       setPlanningJobs(prev => prev.filter(j => j.id !== jobToDelete.id));
-      if (triggerDbSync) triggerDbSync();
+      if (triggerDbSync) await triggerDbSync();
       showToast({
         type: 'delete',
         title: 'Plan Deleted',
@@ -1144,7 +1148,7 @@ export const PlanningView = () => {
       if (!job.stockDeducted && masterProd) {
         deductStockForProduction(masterProd.id, requiredWeight, job.id, job.pendingScrapMT || 0);
       }
-      if (triggerDbSync) triggerDbSync();
+      if (triggerDbSync) await triggerDbSync();
 
       // If linked to dealer order, mark Processing
       if (job.linkedOrderId) {
@@ -1215,6 +1219,8 @@ export const PlanningView = () => {
         completedAt: new Date().toISOString()
       } : j));
 
+      if (triggerDbSync) await triggerDbSync();
+
       showToast({
         type: 'success',
         title: 'Processing Completed',
@@ -1276,7 +1282,7 @@ export const PlanningView = () => {
         return;
       }
 
-      if (triggerDbSync) triggerDbSync();
+      if (triggerDbSync) await triggerDbSync();
 
       // If linked order, mark Ready for Dispatch
       if (job.linkedOrderId) {
