@@ -297,4 +297,50 @@ describe('Processed Coils -> Reports & Audit Module Data Integrity', () => {
     expect(salesAuditRes.status).toBe(200);
     expect(salesAuditRes.body.auditLogs.length).toBe(0);
   });
+
+  it('Edge cases: prevents double-restore on repeated cancel, handles invalid audit date query, and survives invalid ProductionLog date strings', async () => {
+    const admin = await apiLogin(server, 'Admin');
+    const coil = await seedCoil({ coilNo: 'K-EDGE-01', quantity: 10.0 });
+
+    const cancelJob = buildProductionPlanPayload(coil, {
+      id: 'JOB-EDGE-CANCEL',
+      usedCoilWeight: 4.0,
+      outputWeight: 3.8,
+    });
+    await request(server).post('/api/db/production-jobs/create').set(admin.headers).send({ job: cancelJob });
+    await request(server).post('/api/db/production-jobs/start').set(admin.headers).send({ jobId: cancelJob.id });
+
+    // Cancel twice (e.g., retry after timeout)
+    const c1 = await request(server).post('/api/db/production-jobs/cancel').set(admin.headers).send({ jobId: cancelJob.id });
+    const c2 = await request(server).post('/api/db/production-jobs/cancel').set(admin.headers).send({ jobId: cancelJob.id });
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    expect(c2.body.alreadyCancelled).toBe(true);
+
+    // Quantity must be restored to 10.0 once (not 14.0)
+    const restoredCoil = await Product.findById(coil._id).lean();
+    expect(restoredCoil.quantity).toBe(10.0);
+    expect(restoredCoil.isProcessed).toBe(false);
+
+    const cancelAudits = await AuditLog.find({ entityId: cancelJob.id, action: 'CANCEL_PROCESSING' }).lean();
+    expect(cancelAudits.length).toBe(1);
+
+    // Invalid date query param on audit-logs should not 500
+    const badDateAudit = await request(server).get('/api/db/audit-logs?date=invalid-date').set(admin.headers);
+    expect(badDateAudit.status).toBe(200);
+
+    // Legacy ProductionLog with invalid date string should not crash processed-coils report
+    await ProductionLog.collection.insertOne({
+      id: 'JOB-BAD-DATE',
+      coilNo: 'K-EDGE-01',
+      usedCoilWeight: 2,
+      outputWeight: 1.9,
+      status: 'Stocked',
+      stockAdded: true,
+      date: 'N/A',
+    });
+    const reportRes = await request(server).get('/api/db/reports/processed-coils').set(admin.headers);
+    expect(reportRes.status).toBe(200);
+    expect(reportRes.body.processedCoils.some((c) => c.jobId === 'JOB-BAD-DATE')).toBe(true);
+  });
 });

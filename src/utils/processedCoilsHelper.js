@@ -74,6 +74,11 @@ export function buildProcessedCoilsReport(products = [], productionLogs = [], fi
     const yieldPct = inputMT > 0 ? ((outputMT / inputMT) * 100).toFixed(1) : '0.0';
 
     const processedTs = job.stockedAt || job.completedAt || job.date || job.updatedAt || job.createdAt || '';
+    const parsedProcessedTs = processedTs ? new Date(processedTs) : null;
+    const processedIso =
+      parsedProcessedTs && !Number.isNaN(parsedProcessedTs.getTime())
+        ? parsedProcessedTs.toISOString()
+        : '';
     const processedDateStr = toIstDateStr(processedTs);
     const inwardRaw = sourceCoil?.receivedDate || sourceCoil?.inwardDate || sourceCoil?.createdAt || '';
     const inwardDate = inwardRaw ? toIstDateStr(inwardRaw) : '';
@@ -105,7 +110,7 @@ export function buildProcessedCoilsReport(products = [], productionLogs = [], fi
       thickness: job.thickness ?? sourceCoil?.thickness ?? '',
       width: job.width ?? sourceCoil?.width ?? '',
       inwardDate,
-      processedDate: processedTs ? new Date(processedTs).toISOString() : '',
+      processedDate: processedIso,
       processedDateStr,
       completedAt: job.completedAt || null,
       stockedAt: job.stockedAt || null,
@@ -140,6 +145,9 @@ export function buildProcessedCoilsReport(products = [], productionLogs = [], fi
     }
 
     const processedTs = p.lastUpdated || p.updatedAt || p.createdAt || '';
+    const parsedHistTs = processedTs ? new Date(processedTs) : null;
+    const histIso =
+      parsedHistTs && !Number.isNaN(parsedHistTs.getTime()) ? parsedHistTs.toISOString() : '';
     const inwardRaw = p.receivedDate || p.inwardDate || p.createdAt || '';
     records.push({
       id: `proc-prod-${pId || pCoilNo}`,
@@ -154,7 +162,7 @@ export function buildProcessedCoilsReport(products = [], productionLogs = [], fi
       thickness: p.thickness ?? '',
       width: p.width ?? '',
       inwardDate: inwardRaw ? toIstDateStr(inwardRaw) : '',
-      processedDate: processedTs ? new Date(processedTs).toISOString() : '',
+      processedDate: histIso,
       processedDateStr: processedTs ? toIstDateStr(processedTs) : '',
       completedAt: null,
       stockedAt: null,

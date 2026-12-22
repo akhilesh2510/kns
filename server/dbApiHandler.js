@@ -3344,12 +3344,13 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
 
       const startStr = reqDate && reqDate !== 'all' ? toIstDateStr(reqDate) : reqStartDate ? toIstDateStr(reqStartDate) : '';
       const endStr = reqDate && reqDate !== 'all' ? toIstDateStr(reqDate) : reqEndDate ? toIstDateStr(reqEndDate) : '';
-      if (startStr || endStr) {
+      const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (isoDateRe.test(startStr) || isoDateRe.test(endStr)) {
         queryObj.timestamp = {};
-        if (startStr) {
+        if (isoDateRe.test(startStr)) {
           queryObj.timestamp.$gte = new Date(`${startStr}T00:00:00.000+05:30`);
         }
-        if (endStr) {
+        if (isoDateRe.test(endStr)) {
           queryObj.timestamp.$lte = new Date(`${endStr}T23:59:59.999+05:30`);
         }
       }
@@ -3940,12 +3941,12 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         });
       }
 
-      // Atomically claim stock posting so concurrent retries cannot create duplicate items
+      // Atomically claim stock posting so concurrent retries cannot create duplicate items;
+      // transition status to 'Stocked' only after finishedGoods & SheetsLedger are committed.
       const claimedStockJob = await ProductionLog.findOneAndUpdate(
         { id: jobId, status: 'Completed', stockAdded: { $ne: true } },
         {
           $set: {
-            status: 'Stocked',
             stockAdded: true,
             stockedAt: new Date(),
             stockedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
@@ -4162,6 +4163,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         createdProducts.push(scrapProd);
       }
 
+      claimedStockJob.status = 'Stocked';
       claimedStockJob.finishedGoods = createdProducts.map(p => ({
         id: p._id,
         sku: p.sku,
@@ -4228,6 +4230,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       if (!job) {
         return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Job ${jobId} not found.` });
       }
+      if (job.status === 'Cancelled') {
+        return jsonResult(200, {
+          success: true,
+          alreadyCancelled: true,
+          job,
+          message: `Production job ${jobId} is already cancelled.`,
+        });
+      }
       if (job.stockAdded || job.status === 'Stocked') {
         return jsonResult(400, {
           success: false,
@@ -4255,6 +4265,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
             await sourceCoil.save();
           }
         }
+        job.stockDeducted = false;
       }
 
       // Cancel any pending approval request for this job
