@@ -728,3 +728,7 @@ The following high-priority areas exist in the application (`src/components/` & 
    - Add a Playwright E2E test navigating to the Audit Module as Admin, filtering by entity/action, and verifying `beforeValues` / `afterValues` render consistently with MongoDB `AuditLog`.
 8. **Offline / Network Drop Recovery**
    - Add Playwright `route.abort('failed')` tests to verify the app surfaces clear offline/retry messaging without losing form input or corrupting state.
+
+
+
+

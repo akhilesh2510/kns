@@ -79,7 +79,16 @@ export const DbStatusModal = ({ isOpen, onClose }) => {
       const matchEntity = (log.entity || '').toLowerCase().includes(term);
       const matchMsg = (log.message || '').toLowerCase().includes(term);
       const matchOp = (log.operation || '').toLowerCase().includes(term);
-      return matchId || matchName || matchEntity || matchMsg || matchOp;
+      const matchAction = (log.action || '').toLowerCase().includes(term);
+      const matchRemarks = (log.remarks || '').toLowerCase().includes(term);
+      const matchRelated = log.relatedIds ? JSON.stringify(log.relatedIds).toLowerCase().includes(term) : false;
+      const matchAfterCoil = (
+        log.afterValues?.coilNo ||
+        log.afterValues?.job?.coilNo ||
+        log.afterValues?.sourceCoil?.coilNo ||
+        ''
+      ).toLowerCase().includes(term);
+      return matchId || matchName || matchEntity || matchMsg || matchOp || matchAction || matchRemarks || matchRelated || matchAfterCoil;
     }
 
     return true;
@@ -154,7 +163,10 @@ export const DbStatusModal = ({ isOpen, onClose }) => {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <button
-              onClick={() => fetchDbData()}
+              onClick={() => {
+                fetchDbData();
+                if (fetchAuditLogs) fetchAuditLogs();
+              }}
               className="btn btn-outline"
               style={{ padding: '0.45rem 0.85rem', fontSize: '0.8rem' }}
               title="Refresh MongoDB data counts"
@@ -444,7 +456,10 @@ export const DbStatusModal = ({ isOpen, onClose }) => {
               ) : (
                 filteredLogs.map((log) => {
                   const isExpanded = expandedLogId === log.id;
-                  const dateFormatted = new Date(log.timestamp).toLocaleTimeString([], {
+                  const dateFormatted = new Date(log.timestamp).toLocaleString('en-IN', {
+                    timeZone: 'Asia/Kolkata',
+                    day: '2-digit',
+                    month: 'short',
                     hour: '2-digit',
                     minute: '2-digit',
                     second: '2-digit',

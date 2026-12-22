@@ -17,6 +17,7 @@ import { User } from '../models/User.js';
 import { ApprovalQueue } from '../models/ApprovalQueue.js';
 import { RejectedOrder } from '../models/RejectedOrder.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { buildProcessedCoilsReport, toIstDateStr } from '../src/utils/processedCoilsHelper.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -669,6 +670,8 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           : Promise.resolve([]),
       ]);
 
+      const processedCoils = buildProcessedCoilsReport(products, productionLogs);
+
       return jsonResult(200, {
         success: true,
         isConnected: true,
@@ -681,6 +684,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           vendors: vendors.length,
           inwardLogs: inwardLogs.length,
           productionLogs: productionLogs.length,
+          processedCoils: processedCoils.length,
           sheetsLedgers: sheetsLedgers.length,
           approvalQueue: approvalQueue.length,
           rejectedOrders: rejectedOrders.filter(r => r.status === 'rejected' || !r.status).length,
@@ -692,6 +696,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         vendors,
         inwardLogs,
         productionLogs,
+        processedCoils,
         sheetsLedgers,
         approvalQueue,
         rejectedOrders,
@@ -3208,6 +3213,80 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
     }
   }
 
+  // --- Processed Coils Reports Endpoint ---
+  if (url === '/api/db/reports/processed-coils' && method === 'GET') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, {
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Authentication required to view reports.',
+      });
+    }
+    if (sessionUser.role !== 'Admin') {
+      return jsonResult(403, {
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'Only Administrators can access Processed Coils reports.',
+      });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, {
+        success: false,
+        error: 'DB_NOT_CONFIGURED',
+        message: 'Database not configured.',
+      });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const searchParams = new URL(rawUrl || url, 'http://localhost').searchParams;
+      const date = searchParams.get('date') || '';
+      const startDate = searchParams.get('startDate') || '';
+      const endDate = searchParams.get('endDate') || '';
+      const processingType = searchParams.get('processingType') || 'All';
+      const search = searchParams.get('search') || '';
+
+      const [products, productionLogs] = await Promise.all([
+        Product.find({}).select('-__v').lean(),
+        ProductionLog.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+      ]);
+
+      const processedCoils = buildProcessedCoilsReport(products, productionLogs, {
+        date,
+        startDate,
+        endDate,
+        processingType,
+        search,
+      });
+
+      const totalRawMT = processedCoils.reduce((s, c) => s + (parseFloat(c.initialWeightMT) || 0), 0);
+      const totalOutputMT = processedCoils.reduce((s, c) => s + (parseFloat(c.producedWeightMT) || 0), 0);
+      const totalScrapMT = processedCoils.reduce((s, c) => s + (parseFloat(c.scrapMT) || 0), 0);
+      const overallYieldPercent = totalRawMT > 0 ? ((totalOutputMT / totalRawMT) * 100).toFixed(1) : '0.0';
+
+      return jsonResult(200, {
+        success: true,
+        processedCoils,
+        summary: {
+          totalCount: processedCoils.length,
+          totalRawMT: parseFloat(totalRawMT.toFixed(3)),
+          totalOutputMT: parseFloat(totalOutputMT.toFixed(3)),
+          totalScrapMT: parseFloat(totalScrapMT.toFixed(3)),
+          overallYieldPercent,
+        },
+      });
+    } catch (err) {
+      return jsonResult(500, {
+        success: false,
+        error: err.message,
+        message: `Failed to load processed coils report: ${err.message}`,
+      });
+    }
+  }
+
   // --- Authoritative Audit Trail Endpoint ---
   if (url.startsWith('/api/db/audit-logs') && method === 'GET') {
     const sessionUser = getAuthenticatedUser(headers);
@@ -3230,17 +3309,74 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
 
     try {
       await connectDB(targetUri);
+      const searchParams = new URL(rawUrl || url, 'http://localhost').searchParams;
+      const reqEntityType = (searchParams.get('entityType') || '').trim();
+      const reqEntityId = (searchParams.get('entityId') || '').trim();
+      const reqAction = (searchParams.get('action') || '').trim();
+      const reqSearch = (searchParams.get('search') || searchParams.get('coilNo') || '').trim().toLowerCase();
+      const reqDate = (searchParams.get('date') || '').trim();
+      const reqStartDate = (searchParams.get('startDate') || '').trim();
+      const reqEndDate = (searchParams.get('endDate') || '').trim();
+
       const queryObj = {};
+      let allowedEntities = null;
       if (sessionUser.role === 'Purchase' || sessionUser.role === 'Manager') {
-        queryObj.entityType = { $in: ['Product', 'PurchaseOrder', 'ProductionLog', 'ApprovalQueue', 'RejectedOrder', 'InwardLog'] };
+        allowedEntities = ['Product', 'PurchaseOrder', 'ProductionLog', 'ApprovalQueue', 'RejectedOrder', 'InwardLog'];
       } else if (sessionUser.role === 'Sales') {
-        queryObj.entityType = { $in: ['Order', 'Customer', 'ApprovalQueue', 'RejectedOrder'] };
+        allowedEntities = ['Order', 'Customer', 'ApprovalQueue', 'RejectedOrder'];
       }
 
-      const logs = await AuditLog.find(queryObj)
+      if (reqEntityType && reqEntityType !== 'ALL') {
+        if (allowedEntities && !allowedEntities.includes(reqEntityType)) {
+          return jsonResult(200, { success: true, auditLogs: [] });
+        }
+        queryObj.entityType = reqEntityType;
+      } else if (allowedEntities) {
+        queryObj.entityType = { $in: allowedEntities };
+      }
+
+      if (reqEntityId) {
+        queryObj.entityId = reqEntityId;
+      }
+      if (reqAction) {
+        queryObj.action = reqAction;
+      }
+
+      const startStr = reqDate && reqDate !== 'all' ? toIstDateStr(reqDate) : reqStartDate ? toIstDateStr(reqStartDate) : '';
+      const endStr = reqDate && reqDate !== 'all' ? toIstDateStr(reqDate) : reqEndDate ? toIstDateStr(reqEndDate) : '';
+      if (startStr || endStr) {
+        queryObj.timestamp = {};
+        if (startStr) {
+          queryObj.timestamp.$gte = new Date(`${startStr}T00:00:00.000+05:30`);
+        }
+        if (endStr) {
+          queryObj.timestamp.$lte = new Date(`${endStr}T23:59:59.999+05:30`);
+        }
+      }
+
+      let logs = await AuditLog.find(queryObj)
         .sort({ timestamp: -1 })
-        .limit(300)
+        .limit(reqSearch ? 500 : 300)
         .lean();
+
+      if (reqSearch) {
+        logs = logs.filter((log) => {
+          const hay = [
+            log.entityId,
+            log.entityType,
+            log.action,
+            log.remarks,
+            log.relatedIds ? JSON.stringify(log.relatedIds) : '',
+            log.afterValues?.coilNo,
+            log.afterValues?.job?.coilNo,
+            log.afterValues?.sourceCoil?.coilNo,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(reqSearch);
+        }).slice(0, 300);
+      }
 
       return jsonResult(200, {
         success: true,
@@ -3341,6 +3477,23 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           status: 'PENDING_ADMIN_APPROVAL',
         });
 
+        await recordAuditEvent({
+          idempotencyKey: `CREATE_JOB_${jobData.id}`,
+          entityType: 'ProductionLog',
+          entityId: jobData.id,
+          action: 'CREATE_PRODUCTION_PLAN_PENDING',
+          sessionUser,
+          beforeValues: null,
+          afterValues: sanitizeSnapshot(jobData),
+          relatedIds: {
+            productionJobId: jobData.id,
+            sourceCoilId: String(jobData.coilId || ''),
+            coilNo: jobData.coilNo || '',
+            approvalRequestId: approvalReq.requestId,
+          },
+          remarks: `Submitted ${jobLine} production plan ${jobData.id} for Coil ${jobData.coilNo || jobData.coilId} (${reqQty} MT) for Admin approval`,
+        });
+
         return jsonResult(200, {
           success: true,
           pendingApproval: true,
@@ -3369,6 +3522,22 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         { $set: jobData },
         { upsert: true, returnDocument: 'after' }
       );
+
+      await recordAuditEvent({
+        idempotencyKey: `CREATE_JOB_${jobData.id}`,
+        entityType: 'ProductionLog',
+        entityId: jobData.id,
+        action: 'CREATE_PRODUCTION_JOB',
+        sessionUser,
+        beforeValues: null,
+        afterValues: sanitizeSnapshot(createdJob || jobData),
+        relatedIds: {
+          productionJobId: jobData.id,
+          sourceCoilId: String(jobData.coilId || ''),
+          coilNo: jobData.coilNo || '',
+        },
+        remarks: `Created ${jobLine} production task ${jobData.id} for Coil ${jobData.coilNo || jobData.coilId} (${reqQty} MT)`,
+      });
 
       return jsonResult(200, {
         success: true,
@@ -3591,7 +3760,16 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         sessionUser,
         beforeValues: { job: sanitizeSnapshot(job), sourceCoil: sourceCoilBefore },
         afterValues: { job: sanitizeSnapshot(claimedJob), sourceCoil: sanitizeSnapshot(sourceCoil) },
-        relatedIds: { productionJobId: claimedJob.id, sourceCoilId: String(sourceCoil._id) },
+        relatedIds: {
+          productionJobId: claimedJob.id,
+          sourceCoilId: String(sourceCoil._id),
+          coilNo: sourceCoil.coilNo || claimedJob.coilNo || '',
+          sourceCoilSku: sourceCoil.sku || '',
+          usedCoilWeight: requiredQty,
+          remainingCoilWeight: sourceCoil.quantity,
+          isFullyProcessed: Boolean(sourceCoil.isProcessed),
+        },
+        remarks: `Started ${claimedJob.processingType || 'Cutting'} for Coil ${sourceCoil.coilNo || claimedJob.coilNo || sourceCoil.sku} (${requiredQty} MT consumed, ${sourceCoil.quantity} MT remaining) — Job ${claimedJob.id}`,
       });
 
       return jsonResult(200, {
@@ -3696,7 +3874,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         sessionUser,
         beforeValues: sanitizeSnapshot(job),
         afterValues: sanitizeSnapshot(completedJob),
-        relatedIds: { productionJobId: completedJob.id, sourceCoilId: completedJob.coilId },
+        relatedIds: {
+          productionJobId: completedJob.id,
+          sourceCoilId: String(completedJob.sourceCoilId || completedJob.coilId || ''),
+          coilNo: completedJob.coilNo || '',
+          producedWeightMT: finalProducedMT,
+          wastageMT: finalWastageMT,
+        },
+        remarks: `Completed ${completedJob.processingType || 'Cutting'} for Coil ${completedJob.coilNo || completedJob.coilId} — Output: ${finalProducedMT} MT, Scrap: ${finalWastageMT} MT (Job ${completedJob.id})`,
       });
 
       return jsonResult(200, {
@@ -3998,7 +4183,16 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           job: sanitizeSnapshot(claimedStockJob),
           createdProducts: createdProducts.map(sanitizeSnapshot),
         },
-        relatedIds: { productionJobId: claimedStockJob.id, sourceCoilId: claimedStockJob.coilId },
+        relatedIds: {
+          productionJobId: claimedStockJob.id,
+          sourceCoilId: String(claimedStockJob.sourceCoilId || claimedStockJob.coilId || ''),
+          coilNo: claimedStockJob.coilNo || '',
+          createdProductIds: createdProducts.map((p) => String(p._id)),
+          createdProductSkus: createdProducts.map((p) => p.sku),
+          createdCoilNos: createdProducts.map((p) => p.coilNo),
+          producedWeightMT: claimedStockJob.producedWeightMT || claimedStockJob.outputWeight || 0,
+        },
+        remarks: `Stocked ${createdProducts.length} output item(s) from Coil ${claimedStockJob.coilNo || claimedStockJob.coilId} (${claimedStockJob.producedWeightMT || claimedStockJob.outputWeight || 0} MT) into Inventory — Job ${claimedStockJob.id}`,
       });
 
       return jsonResult(200, {
@@ -4055,6 +4249,9 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           });
           if (sourceCoil) {
             sourceCoil.quantity = parseFloat(((parseFloat(sourceCoil.quantity) || 0) + requiredQty).toFixed(3));
+            if (sourceCoil.quantity > 0.0001) {
+              sourceCoil.isProcessed = false;
+            }
             await sourceCoil.save();
           }
         }
@@ -4066,9 +4263,26 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         { $set: { status: 'CANCELLED' } }
       );
 
+      const jobBeforeCancel = sanitizeSnapshot(job);
       job.status = 'Cancelled';
       job.approvalStatus = 'Rejected';
       await job.save();
+
+      await recordAuditEvent({
+        idempotencyKey: `CANCEL_${job.id}`,
+        entityType: 'ProductionLog',
+        entityId: job.id,
+        action: 'CANCEL_PROCESSING',
+        sessionUser,
+        beforeValues: jobBeforeCancel,
+        afterValues: sanitizeSnapshot(job),
+        relatedIds: {
+          productionJobId: job.id,
+          sourceCoilId: String(job.sourceCoilId || job.coilId || ''),
+          coilNo: job.coilNo || '',
+        },
+        remarks: `Cancelled production job ${job.id} for Coil ${job.coilNo || job.coilId}`,
+      });
 
       return jsonResult(200, {
         success: true,
