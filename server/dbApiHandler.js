@@ -17,6 +17,7 @@ import { User } from '../models/User.js';
 import { ApprovalQueue } from '../models/ApprovalQueue.js';
 import { RejectedOrder } from '../models/RejectedOrder.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { buildProcessedCoilsReport, toIstDateStr } from '../src/utils/processedCoilsHelper.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -669,6 +670,8 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           : Promise.resolve([]),
       ]);
 
+      const processedCoils = buildProcessedCoilsReport(products, productionLogs);
+
       return jsonResult(200, {
         success: true,
         isConnected: true,
@@ -681,6 +684,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           vendors: vendors.length,
           inwardLogs: inwardLogs.length,
           productionLogs: productionLogs.length,
+          processedCoils: processedCoils.length,
           sheetsLedgers: sheetsLedgers.length,
           approvalQueue: approvalQueue.length,
           rejectedOrders: rejectedOrders.filter(r => r.status === 'rejected' || !r.status).length,
@@ -692,6 +696,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         vendors,
         inwardLogs,
         productionLogs,
+        processedCoils,
         sheetsLedgers,
         approvalQueue,
         rejectedOrders,
@@ -1358,13 +1363,26 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         }
       };
 
+      // Track jobIds already represented in SheetsLedger / InwardLog so a production job is NEVER counted twice
+      const seenProductionJobIds = new Set();
+      const extractJobId = (text = '') => {
+        const m = String(text || '').match(/Job\s+([A-Z0-9-]+)/i);
+        return m ? m[1] : '';
+      };
+
       // 2. Authoritative SheetsLedger entries
       for (const entry of ledgerEntries) {
+        const entryJobId = entry.jobId || extractJobId(entry.notes);
+        if (entryJobId && entry.type === 'PRODUCTION') {
+          seenProductionJobIds.add(entryJobId);
+        }
         const desc = normalizeDesc(entry.materialType, entry.notes || '', '');
         const category = desc === 'SLIT COIL' ? 'Slit Coils' : 'Sheets';
-        const dedupKey = entry.notes?.includes('Job ')
-          ? `LEDGER_${entry.type}_${entry.coilNo || ''}_${entry.thickness}_${entry.width}_${entry.length}_${toIstDateStr(entry.date || entry.createdAt)}`
-          : `SL_${entry._id}`;
+        const dedupKey = entry.transactionRef
+          ? `TX_${entry.transactionRef}`
+          : entryJobId
+            ? `LEDGER_${entry.type}_${entryJobId}_${cleanDimNum(entry.thickness)}_${cleanDimNum(entry.width)}_${cleanDimNum(entry.length)}`
+            : `SL_${entry._id}`;
 
         recordMovement({
           dedupKey,
@@ -1373,22 +1391,29 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           desc,
           thk: entry.thickness || 1.6,
           width: entry.width || 1250,
-          length: entry.length || 2500,
+          length: category === 'Slit Coils' ? 'Coil' : (entry.length || 2500),
           category,
           weightMT: entry.weightMT,
           pieces: entry.pieces,
-          referenceId: entry.orderId || entry.coilNo || '',
+          referenceId: entryJobId || entry.orderId || entry.coilNo || '',
           notes: entry.notes || '',
           source: 'SheetsLedger',
         });
       }
 
       // 3. InwardLog entries (PRODUCTION_OUTPUT or Sheet/Slit inward)
+      // Skip PRODUCTION_OUTPUT entries whose jobId is already recorded in SheetsLedger
       for (const log of inwardLogs) {
         const prodNameUpper = String(log.productName || '').toUpperCase();
         const isProdOutput = log.type === 'PRODUCTION_OUTPUT';
         const isSheetOrSlit = isProdOutput || prodNameUpper.includes('SHEET') || prodNameUpper.includes('SLIT');
         if (!isSheetOrSlit) continue;
+
+        const logJobId = log.jobId || extractJobId(log.remarks);
+        if (isProdOutput && logJobId) {
+          if (seenProductionJobIds.has(logJobId)) continue;
+          seenProductionJobIds.add(logJobId);
+        }
 
         const desc = normalizeDesc('', log.productName || '', '');
         const category = desc === 'SLIT COIL' ? 'Slit Coils' : 'Sheets';
@@ -1402,33 +1427,32 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           length: cleanDimNum(log.length) || 2500,
           category,
           weightMT: log.quantityMT,
-          referenceId: log.coilNo || log.sku || '',
+          referenceId: logJobId || log.coilNo || log.sku || '',
           notes: log.remarks || log.productName || '',
           source: 'InwardLog',
         });
       }
 
-      // 4. Historical ProductionLog stocked jobs (when SheetsLedger wasn't written)
+      // 4. Historical ProductionLog stocked jobs (ONLY when neither SheetsLedger nor InwardLog recorded it)
       for (const job of productionLogs) {
         if (!job.stockAdded && job.status !== 'Stocked') continue;
+        if (job.id && seenProductionJobIds.has(job.id)) continue;
+
         const jobTs = job.stockedAt || job.completedAt || job.updatedAt || job.createdAt;
         const isSlit = String(job.processingType || '').toLowerCase().includes('slit');
         const desc = normalizeDesc(job.materialType, job.grade, isSlit ? 'Slit Coils' : 'Sheets');
-        const category = isSlit ? 'Slit Coils' : 'Sheets';
 
         if (isSlit && Array.isArray(job.slitSizes) && job.slitSizes.length > 0) {
           job.slitSizes.forEach((ss, idx) => {
             const wt = parseFloat(ss.totalWeight || ss.weight || 0);
             const dedupKey = `PROD_SLIT_${job.id}_${idx}`;
-            const ledgerEquivalent = `LEDGER_PRODUCTION_${job.coilNo || ''}_${job.thickness}_${ss.slitWidth || job.width}_0_${toIstDateStr(jobTs)}`;
-            if (seenMovementKeys.has(ledgerEquivalent)) return;
             recordMovement({
               dedupKey,
               timestamp: jobTs,
               txType: 'PRODUCTION',
               desc: 'SLIT COIL',
-              thk: job.thickness || 1.6,
-              width: ss.slitWidth || job.width || 1250,
+              thk: cleanDimNum(job.thickness) || 1.6,
+              width: cleanDimNum(ss.slitWidth || job.width) || 1250,
               length: 'Coil',
               category: 'Slit Coils',
               weightMT: wt,
@@ -1440,23 +1464,21 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         } else if (!isSlit && Array.isArray(job.cutSizes) && job.cutSizes.length > 0) {
           job.cutSizes.forEach((cs, idx) => {
             const wt = parseFloat(cs.weight || cs.totalWeightMT || 0);
-            const cutLen = cs.cutLength || cs.length || 2500;
+            const cutLen = cleanDimNum(cs.cutLength || cs.length) || 2500;
             const dedupKey = `PROD_CUT_${job.id}_${idx}`;
-            const ledgerEquivalent = `LEDGER_PRODUCTION_${job.coilNo || ''}_${job.thickness}_${job.width}_${cutLen}_${toIstDateStr(jobTs)}`;
-            if (seenMovementKeys.has(ledgerEquivalent)) return;
             recordMovement({
               dedupKey,
               timestamp: jobTs,
               txType: 'PRODUCTION',
               desc,
-              thk: job.thickness || 1.6,
-              width: job.width || 1250,
+              thk: cleanDimNum(job.thickness) || 1.6,
+              width: cleanDimNum(job.width) || 1250,
               length: cutLen,
               category: 'Sheets',
               weightMT: wt,
               pieces: cs.numPieces || cs.quantityPcs || 0,
               referenceId: job.id,
-              notes: `Production Cutting Job ${job.id} (${job.coilNo || ''})`,
+              notes: `Production ${job.processingType || 'Cutting'} Job ${job.id} (${job.coilNo || ''})`,
               source: 'ProductionLog',
             });
           });
@@ -3191,6 +3213,80 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
     }
   }
 
+  // --- Processed Coils Reports Endpoint ---
+  if (url === '/api/db/reports/processed-coils' && method === 'GET') {
+    const sessionUser = getAuthenticatedUser(headers);
+    if (!sessionUser) {
+      return jsonResult(401, {
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Authentication required to view reports.',
+      });
+    }
+    if (sessionUser.role !== 'Admin') {
+      return jsonResult(403, {
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'Only Administrators can access Processed Coils reports.',
+      });
+    }
+
+    const targetUri = getActiveUri();
+    if (!targetUri || targetUri === 'INSERT_YOUR_MONGODB_LINK_HERE') {
+      return jsonResult(503, {
+        success: false,
+        error: 'DB_NOT_CONFIGURED',
+        message: 'Database not configured.',
+      });
+    }
+
+    try {
+      await connectDB(targetUri);
+      const searchParams = new URL(rawUrl || url, 'http://localhost').searchParams;
+      const date = searchParams.get('date') || '';
+      const startDate = searchParams.get('startDate') || '';
+      const endDate = searchParams.get('endDate') || '';
+      const processingType = searchParams.get('processingType') || 'All';
+      const search = searchParams.get('search') || '';
+
+      const [products, productionLogs] = await Promise.all([
+        Product.find({}).select('-__v').lean(),
+        ProductionLog.find({}).select('-__v').sort({ createdAt: -1 }).lean(),
+      ]);
+
+      const processedCoils = buildProcessedCoilsReport(products, productionLogs, {
+        date,
+        startDate,
+        endDate,
+        processingType,
+        search,
+      });
+
+      const totalRawMT = processedCoils.reduce((s, c) => s + (parseFloat(c.initialWeightMT) || 0), 0);
+      const totalOutputMT = processedCoils.reduce((s, c) => s + (parseFloat(c.producedWeightMT) || 0), 0);
+      const totalScrapMT = processedCoils.reduce((s, c) => s + (parseFloat(c.scrapMT) || 0), 0);
+      const overallYieldPercent = totalRawMT > 0 ? ((totalOutputMT / totalRawMT) * 100).toFixed(1) : '0.0';
+
+      return jsonResult(200, {
+        success: true,
+        processedCoils,
+        summary: {
+          totalCount: processedCoils.length,
+          totalRawMT: parseFloat(totalRawMT.toFixed(3)),
+          totalOutputMT: parseFloat(totalOutputMT.toFixed(3)),
+          totalScrapMT: parseFloat(totalScrapMT.toFixed(3)),
+          overallYieldPercent,
+        },
+      });
+    } catch (err) {
+      return jsonResult(500, {
+        success: false,
+        error: err.message,
+        message: `Failed to load processed coils report: ${err.message}`,
+      });
+    }
+  }
+
   // --- Authoritative Audit Trail Endpoint ---
   if (url.startsWith('/api/db/audit-logs') && method === 'GET') {
     const sessionUser = getAuthenticatedUser(headers);
@@ -3213,17 +3309,75 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
 
     try {
       await connectDB(targetUri);
+      const searchParams = new URL(rawUrl || url, 'http://localhost').searchParams;
+      const reqEntityType = (searchParams.get('entityType') || '').trim();
+      const reqEntityId = (searchParams.get('entityId') || '').trim();
+      const reqAction = (searchParams.get('action') || '').trim();
+      const reqSearch = (searchParams.get('search') || searchParams.get('coilNo') || '').trim().toLowerCase();
+      const reqDate = (searchParams.get('date') || '').trim();
+      const reqStartDate = (searchParams.get('startDate') || '').trim();
+      const reqEndDate = (searchParams.get('endDate') || '').trim();
+
       const queryObj = {};
+      let allowedEntities = null;
       if (sessionUser.role === 'Purchase' || sessionUser.role === 'Manager') {
-        queryObj.entityType = { $in: ['Product', 'PurchaseOrder', 'ProductionLog', 'ApprovalQueue', 'RejectedOrder', 'InwardLog'] };
+        allowedEntities = ['Product', 'PurchaseOrder', 'ProductionLog', 'ApprovalQueue', 'RejectedOrder', 'InwardLog'];
       } else if (sessionUser.role === 'Sales') {
-        queryObj.entityType = { $in: ['Order', 'Customer', 'ApprovalQueue', 'RejectedOrder'] };
+        allowedEntities = ['Order', 'Customer', 'ApprovalQueue', 'RejectedOrder'];
       }
 
-      const logs = await AuditLog.find(queryObj)
+      if (reqEntityType && reqEntityType !== 'ALL') {
+        if (allowedEntities && !allowedEntities.includes(reqEntityType)) {
+          return jsonResult(200, { success: true, auditLogs: [] });
+        }
+        queryObj.entityType = reqEntityType;
+      } else if (allowedEntities) {
+        queryObj.entityType = { $in: allowedEntities };
+      }
+
+      if (reqEntityId) {
+        queryObj.entityId = reqEntityId;
+      }
+      if (reqAction) {
+        queryObj.action = reqAction;
+      }
+
+      const startStr = reqDate && reqDate !== 'all' ? toIstDateStr(reqDate) : reqStartDate ? toIstDateStr(reqStartDate) : '';
+      const endStr = reqDate && reqDate !== 'all' ? toIstDateStr(reqDate) : reqEndDate ? toIstDateStr(reqEndDate) : '';
+      const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (isoDateRe.test(startStr) || isoDateRe.test(endStr)) {
+        queryObj.timestamp = {};
+        if (isoDateRe.test(startStr)) {
+          queryObj.timestamp.$gte = new Date(`${startStr}T00:00:00.000+05:30`);
+        }
+        if (isoDateRe.test(endStr)) {
+          queryObj.timestamp.$lte = new Date(`${endStr}T23:59:59.999+05:30`);
+        }
+      }
+
+      let logs = await AuditLog.find(queryObj)
         .sort({ timestamp: -1 })
-        .limit(300)
+        .limit(reqSearch ? 500 : 300)
         .lean();
+
+      if (reqSearch) {
+        logs = logs.filter((log) => {
+          const hay = [
+            log.entityId,
+            log.entityType,
+            log.action,
+            log.remarks,
+            log.relatedIds ? JSON.stringify(log.relatedIds) : '',
+            log.afterValues?.coilNo,
+            log.afterValues?.job?.coilNo,
+            log.afterValues?.sourceCoil?.coilNo,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(reqSearch);
+        }).slice(0, 300);
+      }
 
       return jsonResult(200, {
         success: true,
@@ -3324,6 +3478,23 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           status: 'PENDING_ADMIN_APPROVAL',
         });
 
+        await recordAuditEvent({
+          idempotencyKey: `CREATE_JOB_${jobData.id}`,
+          entityType: 'ProductionLog',
+          entityId: jobData.id,
+          action: 'CREATE_PRODUCTION_PLAN_PENDING',
+          sessionUser,
+          beforeValues: null,
+          afterValues: sanitizeSnapshot(jobData),
+          relatedIds: {
+            productionJobId: jobData.id,
+            sourceCoilId: String(jobData.coilId || ''),
+            coilNo: jobData.coilNo || '',
+            approvalRequestId: approvalReq.requestId,
+          },
+          remarks: `Submitted ${jobLine} production plan ${jobData.id} for Coil ${jobData.coilNo || jobData.coilId} (${reqQty} MT) for Admin approval`,
+        });
+
         return jsonResult(200, {
           success: true,
           pendingApproval: true,
@@ -3352,6 +3523,22 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         { $set: jobData },
         { upsert: true, returnDocument: 'after' }
       );
+
+      await recordAuditEvent({
+        idempotencyKey: `CREATE_JOB_${jobData.id}`,
+        entityType: 'ProductionLog',
+        entityId: jobData.id,
+        action: 'CREATE_PRODUCTION_JOB',
+        sessionUser,
+        beforeValues: null,
+        afterValues: sanitizeSnapshot(createdJob || jobData),
+        relatedIds: {
+          productionJobId: jobData.id,
+          sourceCoilId: String(jobData.coilId || ''),
+          coilNo: jobData.coilNo || '',
+        },
+        remarks: `Created ${jobLine} production task ${jobData.id} for Coil ${jobData.coilNo || jobData.coilId} (${reqQty} MT)`,
+      });
 
       return jsonResult(200, {
         success: true,
@@ -3457,6 +3644,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       const coilQuery = {
         $or: [
           ...(mongoose.Types.ObjectId.isValid(String(job.coilId)) ? [{ _id: job.coilId }] : []),
+          ...(job.coilId && job.coilId !== 'CUSTOM' ? [{ sku: job.coilId }] : []),
           { coilNo: job.coilNo },
           { sku: job.coilNo },
         ],
@@ -3482,6 +3670,8 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       }
 
       // Atomically claim the job transition to prevent concurrent double-deduction
+      const sourceCoilUnitPrice = parseFloat(sourceCoil.unitPrice || 0) || 0;
+      const sourceCoilCostPrice = parseFloat(sourceCoil.costPrice || sourceCoilUnitPrice || 0) || sourceCoilUnitPrice;
       const claimedJob = await ProductionLog.findOneAndUpdate(
         {
           id: jobId,
@@ -3496,6 +3686,9 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
             startedAt: new Date(),
             startedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
             sourceCoilId: String(sourceCoil._id),
+            sourceCategory: sourceCoil.category || 'Coils',
+            sourceCoilRate: sourceCoilUnitPrice,
+            sourceCostPrice: sourceCoilCostPrice,
           },
         },
         { returnDocument: 'after' }
@@ -3526,6 +3719,38 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           sourceCoil.set('productionJobIds', [...existingJobIds, claimedJob.id]);
         }
         await sourceCoil.save();
+
+        // If the consumed source item is a Slit Coil (e.g. CTL processing of a Slit Coil),
+        // record a single idempotent outward movement in SheetsLedger so Slit Coils Ledger stays accurate.
+        if (String(sourceCoil.category || '').toLowerCase().includes('slit')) {
+          await SheetsLedger.findOneAndUpdate(
+            { transactionRef: `CTL_OUTWARD::${claimedJob.id}` },
+            {
+              $setOnInsert: {
+                date: new Date(),
+                type: 'OUTWARD',
+                coilNo: sourceCoil.coilNo || job.coilNo || '',
+                jobId: claimedJob.id,
+                transactionRef: `CTL_OUTWARD::${claimedJob.id}`,
+                materialType: sourceCoil.materialType || job.materialType || 'Slit Coil',
+                grade: sourceCoil.grade || job.grade || 'IS 2062 E250BR',
+                thickness: parseFloat(sourceCoil.thickness) || parseFloat(job.thickness) || 0,
+                width: parseFloat(sourceCoil.width) || parseFloat(job.width) || 0,
+                length: 0,
+                pieces: 0,
+                weightMT: requiredQty,
+                unitPrice: sourceCoilUnitPrice,
+                totalValue: Math.round(requiredQty * sourceCoilUnitPrice),
+                location: sourceCoil.location || 'D-34/1',
+                notes: `CTL Processing Consumed Slit Coil Job ${claimedJob.id} (${sourceCoil.coilNo || ''})`,
+                updatedBy: sessionUser.name || 'Admin',
+              },
+            },
+            { upsert: true }
+          ).catch((e) => {
+            console.warn('[SheetsLedger Warning] Failed to record Slit Coil CTL outward entry:', e.message);
+          });
+        }
       }
 
       await recordAuditEvent({
@@ -3536,7 +3761,16 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         sessionUser,
         beforeValues: { job: sanitizeSnapshot(job), sourceCoil: sourceCoilBefore },
         afterValues: { job: sanitizeSnapshot(claimedJob), sourceCoil: sanitizeSnapshot(sourceCoil) },
-        relatedIds: { productionJobId: claimedJob.id, sourceCoilId: String(sourceCoil._id) },
+        relatedIds: {
+          productionJobId: claimedJob.id,
+          sourceCoilId: String(sourceCoil._id),
+          coilNo: sourceCoil.coilNo || claimedJob.coilNo || '',
+          sourceCoilSku: sourceCoil.sku || '',
+          usedCoilWeight: requiredQty,
+          remainingCoilWeight: sourceCoil.quantity,
+          isFullyProcessed: Boolean(sourceCoil.isProcessed),
+        },
+        remarks: `Started ${claimedJob.processingType || 'Cutting'} for Coil ${sourceCoil.coilNo || claimedJob.coilNo || sourceCoil.sku} (${requiredQty} MT consumed, ${sourceCoil.quantity} MT remaining) — Job ${claimedJob.id}`,
       });
 
       return jsonResult(200, {
@@ -3641,7 +3875,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         sessionUser,
         beforeValues: sanitizeSnapshot(job),
         afterValues: sanitizeSnapshot(completedJob),
-        relatedIds: { productionJobId: completedJob.id, sourceCoilId: completedJob.coilId },
+        relatedIds: {
+          productionJobId: completedJob.id,
+          sourceCoilId: String(completedJob.sourceCoilId || completedJob.coilId || ''),
+          coilNo: completedJob.coilNo || '',
+          producedWeightMT: finalProducedMT,
+          wastageMT: finalWastageMT,
+        },
+        remarks: `Completed ${completedJob.processingType || 'Cutting'} for Coil ${completedJob.coilNo || completedJob.coilId} — Output: ${finalProducedMT} MT, Scrap: ${finalWastageMT} MT (Job ${completedJob.id})`,
       });
 
       return jsonResult(200, {
@@ -3700,12 +3941,12 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         });
       }
 
-      // Atomically claim stock posting so concurrent retries cannot create duplicate items
+      // Atomically claim stock posting so concurrent retries cannot create duplicate items;
+      // transition status to 'Stocked' only after finishedGoods & SheetsLedger are committed.
       const claimedStockJob = await ProductionLog.findOneAndUpdate(
         { id: jobId, status: 'Completed', stockAdded: { $ne: true } },
         {
           $set: {
-            status: 'Stocked',
             stockAdded: true,
             stockedAt: new Date(),
             stockedBy: { id: sessionUser.id, name: sessionUser.name, role: sessionUser.role },
@@ -3732,6 +3973,19 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       const isCutting = (job.processingType || '').toLowerCase().includes('slit') ? false : true;
       const createdProducts = [];
 
+      // Retrieve original source coil persisted rate (INR per MT)
+      const sourceCoilQuery = {
+        $or: [
+          ...(mongoose.Types.ObjectId.isValid(String(job.sourceCoilId || job.coilId))
+            ? [{ _id: job.sourceCoilId || job.coilId }]
+            : []),
+          ...(job.coilNo ? [{ coilNo: job.coilNo }, { sku: job.coilNo }] : []),
+        ],
+      };
+      const sourceCoilDoc = sourceCoilQuery.$or.length > 0 ? await Product.findOne(sourceCoilQuery).lean() : null;
+      const resolvedUnitPrice = parseFloat(sourceCoilDoc?.unitPrice ?? job.sourceCoilRate ?? 0) || 0;
+      const resolvedCostPrice = parseFloat(sourceCoilDoc?.costPrice ?? job.sourceCostPrice ?? resolvedUnitPrice) || resolvedUnitPrice;
+
       // Determine items to insert into Product inventory
       let itemsToStock = Array.isArray(finishedGoods) && finishedGoods.length > 0 ? finishedGoods : [];
       if (itemsToStock.length === 0) {
@@ -3742,11 +3996,15 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
             category: 'Sheets',
             coilNo: `SH-${job.grade.replace(/\s+/g, '')}-${Date.now().toString().slice(-4)}${idx}`,
             size: `${job.thickness} x ${job.width} x ${cs.cutLength || cs.length}mm`,
+            thickness: job.thickness,
+            width: job.width,
+            length: cs.cutLength || cs.length || 2500,
+            pieces: cs.numPieces || cs.quantityPcs || 0,
             grade: job.grade,
             materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
             quantity: parseFloat(cs.weight || cs.totalWeightMT || 0),
-            unitPrice: 62000,
-            costPrice: 52000,
+            unitPrice: resolvedUnitPrice,
+            costPrice: resolvedCostPrice,
             location: location,
             jobId: job.id,
             sourceCoilNo: job.coilNo,
@@ -3759,11 +4017,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
             category: 'Slit Coils',
             coilNo: `SL-${job.grade.replace(/\s+/g, '')}-${Date.now().toString().slice(-4)}${idx}`,
             size: `${job.thickness} x ${ss.slitWidth}mm x Continuous`,
+            thickness: job.thickness,
+            width: ss.slitWidth || job.width,
+            length: 'Continuous',
             grade: job.grade,
             materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
             quantity: parseFloat(ss.totalWeight || ss.weight || 0),
-            unitPrice: 61500,
-            costPrice: 51500,
+            unitPrice: resolvedUnitPrice,
+            costPrice: resolvedCostPrice,
             location: location,
             jobId: job.id,
             sourceCoilNo: job.coilNo,
@@ -3776,11 +4037,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
             category: isCutting ? 'Sheets' : 'Slit Coils',
             coilNo: `PROD-${Date.now().toString().slice(-4)}`,
             size: `${job.thickness} x ${job.width}`,
+            thickness: job.thickness,
+            width: job.width,
+            length: isCutting ? (job.cutLength || '2500') : 'Continuous',
             grade: job.grade,
             materialType: job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
             quantity: parseFloat(job.producedWeightMT || job.outputWeight || 0),
-            unitPrice: 62000,
-            costPrice: 52000,
+            unitPrice: resolvedUnitPrice,
+            costPrice: resolvedCostPrice,
             location: location,
             jobId: job.id,
             sourceCoilNo: job.coilNo,
@@ -3792,6 +4056,12 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       for (let idx = 0; idx < itemsToStock.length; idx++) {
         const item = itemsToStock[idx];
         const outputKey = `${job.id}::${idx}`;
+        const itemUnitPrice = (item.unitPrice !== undefined && item.unitPrice !== null && parseFloat(item.unitPrice) > 0)
+          ? parseFloat(item.unitPrice)
+          : resolvedUnitPrice;
+        const itemCostPrice = (item.costPrice !== undefined && item.costPrice !== null && parseFloat(item.costPrice) > 0)
+          ? parseFloat(item.costPrice)
+          : resolvedCostPrice;
         const existingProd = await Product.findOne({ productionOutputKey: outputKey });
         const prod = existingProd || await Product.findOneAndUpdate(
           { productionOutputKey: outputKey },
@@ -3809,14 +4079,16 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
               materialType: item.materialType || job.materialType || (job.grade === 'IS 3502' ? 'Chequered HR Coil' : 'Hot Rolled (HR)'),
               quantity: parseFloat(item.quantity || item.weight || 0),
               minThreshold: 5,
-              unitPrice: item.unitPrice || 62000,
-              costPrice: item.costPrice || 52000,
-              supplier: item.supplier || `Factory ${job.processingType || 'Production'} Line 1`,
+              unitPrice: itemUnitPrice,
+              costPrice: itemCostPrice,
+              sourceCoilRate: resolvedUnitPrice,
+              sourceCostPrice: resolvedCostPrice,
+              supplier: item.supplier || sourceCoilDoc?.supplier || `Factory ${job.processingType || 'Production'} Line 1`,
               location: item.location || location,
               status: 'In Stock',
               jobId: job.id,
               sourceCoilNo: job.coilNo,
-              sourceCoilId: job.coilId,
+              sourceCoilId: String(sourceCoilDoc?._id || job.sourceCoilId || job.coilId || ''),
               productionOutputKey: outputKey,
               description: item.description || `Factory produced from Master Coil ${job.coilNo} — Job ${job.id}`,
             },
@@ -3825,41 +4097,37 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         );
         createdProducts.push(prod);
 
-        // Record authoritative Factory Ledger & InwardLog entries once for Sheets / Slit Coils
+        // Record authoritative Factory Ledger entry idempotently ONCE per output item (no duplicate InwardLog)
         const prodQty = parseFloat(prod.quantity) || 0;
         const prodCatLower = String(prod.category || '').toLowerCase();
         if (!existingProd && prodQty > 0 && (prodCatLower.includes('sheet') || prodCatLower.includes('slit'))) {
-          await SheetsLedger.create({
-            date: new Date(),
-            type: 'PRODUCTION',
-            coilNo: prod.coilNo || job.coilNo || '',
-            materialType: prod.materialType || job.materialType || 'Hot Rolled (HR)',
-            grade: prod.grade || job.grade || 'IS 2062 E250BR',
-            thickness: parseFloat(prod.thickness) || parseFloat(job.thickness) || 0,
-            width: parseFloat(prod.width) || parseFloat(job.width) || 0,
-            length: prodCatLower.includes('slit') ? 0 : (parseFloat(prod.length) || 0),
-            pieces: parseInt(item.pieces || item.numPieces || 0, 10) || 0,
-            weightMT: prodQty,
-            location: prod.location || location || 'D-34/1',
-            notes: `Production Output Job ${job.id} (${job.coilNo || ''})`,
-            updatedBy: sessionUser.name || 'Admin',
-          }).catch((e) => {
+          const txRef = `PROD::${job.id}::${idx}`;
+          await SheetsLedger.findOneAndUpdate(
+            { transactionRef: txRef },
+            {
+              $setOnInsert: {
+                date: new Date(),
+                type: 'PRODUCTION',
+                coilNo: prod.coilNo || job.coilNo || '',
+                jobId: job.id,
+                transactionRef: txRef,
+                materialType: prod.materialType || job.materialType || 'Hot Rolled (HR)',
+                grade: prod.grade || job.grade || 'IS 2062 E250BR',
+                thickness: parseFloat(prod.thickness) || parseFloat(job.thickness) || 0,
+                width: parseFloat(prod.width) || parseFloat(job.width) || 0,
+                length: prodCatLower.includes('slit') ? 0 : (parseFloat(prod.length) || 0),
+                pieces: parseInt(item.pieces || item.numPieces || 0, 10) || 0,
+                weightMT: prodQty,
+                unitPrice: itemUnitPrice,
+                totalValue: Math.round(prodQty * itemUnitPrice),
+                location: prod.location || location || 'D-34/1',
+                notes: `Production Output Job ${job.id} (${job.coilNo || ''})`,
+                updatedBy: sessionUser.name || 'Admin',
+              },
+            },
+            { upsert: true }
+          ).catch((e) => {
             console.warn('[SheetsLedger Warning] Failed to record production ledger entry:', e.message);
-          });
-
-          await InwardLog.create({
-            productId: String(prod._id),
-            productName: prod.name,
-            sku: prod.sku,
-            type: 'PRODUCTION_OUTPUT',
-            coilNo: prod.coilNo || job.coilNo || 'N/A',
-            quantityMT: prodQty,
-            date: new Date(),
-            location: prod.location || location || 'D-34/1',
-            receivedBy: sessionUser.name || 'Admin',
-            remarks: `Production Output Job ${job.id}`,
-          }).catch((e) => {
-            console.warn('[InwardLog Warning] Failed to record production inward log:', e.message);
           });
         }
       }
@@ -3895,6 +4163,7 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         createdProducts.push(scrapProd);
       }
 
+      claimedStockJob.status = 'Stocked';
       claimedStockJob.finishedGoods = createdProducts.map(p => ({
         id: p._id,
         sku: p.sku,
@@ -3916,7 +4185,16 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           job: sanitizeSnapshot(claimedStockJob),
           createdProducts: createdProducts.map(sanitizeSnapshot),
         },
-        relatedIds: { productionJobId: claimedStockJob.id, sourceCoilId: claimedStockJob.coilId },
+        relatedIds: {
+          productionJobId: claimedStockJob.id,
+          sourceCoilId: String(claimedStockJob.sourceCoilId || claimedStockJob.coilId || ''),
+          coilNo: claimedStockJob.coilNo || '',
+          createdProductIds: createdProducts.map((p) => String(p._id)),
+          createdProductSkus: createdProducts.map((p) => p.sku),
+          createdCoilNos: createdProducts.map((p) => p.coilNo),
+          producedWeightMT: claimedStockJob.producedWeightMT || claimedStockJob.outputWeight || 0,
+        },
+        remarks: `Stocked ${createdProducts.length} output item(s) from Coil ${claimedStockJob.coilNo || claimedStockJob.coilId} (${claimedStockJob.producedWeightMT || claimedStockJob.outputWeight || 0} MT) into Inventory — Job ${claimedStockJob.id}`,
       });
 
       return jsonResult(200, {
@@ -3952,6 +4230,14 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
       if (!job) {
         return jsonResult(404, { success: false, error: 'JOB_NOT_FOUND', message: `Job ${jobId} not found.` });
       }
+      if (job.status === 'Cancelled') {
+        return jsonResult(200, {
+          success: true,
+          alreadyCancelled: true,
+          job,
+          message: `Production job ${jobId} is already cancelled.`,
+        });
+      }
       if (job.stockAdded || job.status === 'Stocked') {
         return jsonResult(400, {
           success: false,
@@ -3973,9 +4259,13 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
           });
           if (sourceCoil) {
             sourceCoil.quantity = parseFloat(((parseFloat(sourceCoil.quantity) || 0) + requiredQty).toFixed(3));
+            if (sourceCoil.quantity > 0.0001) {
+              sourceCoil.isProcessed = false;
+            }
             await sourceCoil.save();
           }
         }
+        job.stockDeducted = false;
       }
 
       // Cancel any pending approval request for this job
@@ -3984,9 +4274,26 @@ export async function handleDbApiRequest({ url, rawUrl = '', method, headers = {
         { $set: { status: 'CANCELLED' } }
       );
 
+      const jobBeforeCancel = sanitizeSnapshot(job);
       job.status = 'Cancelled';
       job.approvalStatus = 'Rejected';
       await job.save();
+
+      await recordAuditEvent({
+        idempotencyKey: `CANCEL_${job.id}`,
+        entityType: 'ProductionLog',
+        entityId: job.id,
+        action: 'CANCEL_PROCESSING',
+        sessionUser,
+        beforeValues: jobBeforeCancel,
+        afterValues: sanitizeSnapshot(job),
+        relatedIds: {
+          productionJobId: job.id,
+          sourceCoilId: String(job.sourceCoilId || job.coilId || ''),
+          coilNo: job.coilNo || '',
+        },
+        remarks: `Cancelled production job ${job.id} for Coil ${job.coilNo || job.coilId}`,
+      });
 
       return jsonResult(200, {
         success: true,

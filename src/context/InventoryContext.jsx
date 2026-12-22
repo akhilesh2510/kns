@@ -9,6 +9,7 @@ import {
   hasMatchingMasterCoilInStock 
 } from '../utils/formatters';
 import { useDb } from './DbContext';
+import { buildProcessedCoilsReport } from '../utils/processedCoilsHelper';
 
 const InventoryContext = createContext();
 
@@ -59,7 +60,9 @@ export const InventoryProvider = ({ children }) => {
         normalizedProducts.filter(p => p.isArchived || (isCoilProduct(p) && (parseFloat(p.quantity) || 0) <= 0))
       );
       setProcessedCoils(
-        normalizedProducts.filter(p => p.isProcessed || p.status === 'Processed')
+        Array.isArray(latestDbData.processedCoils)
+          ? latestDbData.processedCoils
+          : buildProcessedCoilsReport(normalizedProducts, latestDbData.productionLogs || [])
       );
     }
     if (Array.isArray(latestDbData.inwardLogs)) {
@@ -622,17 +625,17 @@ export const InventoryProvider = ({ children }) => {
         id: `proc-${removedCoil.id}-${Date.now()}`,
         coilId: removedCoil.id,
         coilNo: removedCoil.coilNo || removedCoil.sku || removedCoil.id,
-        heatNumber: removedCoil.heatNumber || removedCoil.heatNo || 'HT-2026-X',
-        grade: removedCoil.grade || 'HR Steel IS 2062',
-        thickness: removedCoil.thickness || (removedCoil.size ? removedCoil.size.split('x')[0] : '2.50'),
-        width: removedCoil.width || (removedCoil.size ? removedCoil.size.split('x')[1] : '1250'),
+        heatNumber: removedCoil.heatNumber || removedCoil.heatNo || '',
+        grade: removedCoil.grade || '',
+        thickness: removedCoil.thickness || (removedCoil.size ? removedCoil.size.split('x')[0] : ''),
+        width: removedCoil.width || (removedCoil.size ? removedCoil.size.split('x')[1] : ''),
         initialWeightMT: (removedCoil.initialQuantity || removedCoil.originalWeight || cleanWt).toString(),
         processedWeightMT: cleanWt.toFixed(3),
-        producedWeightMT: (cleanWt * 0.985).toFixed(3),
-        scrapMT: (cleanWt * 0.015 + scrapAddedMT).toFixed(3),
-        yieldPercent: '98.5',
-        supplier: removedCoil.supplier || 'SAIL / Tata Steel',
-        inwardDate: removedCoil.date || '2026-09-20',
+        producedWeightMT: Math.max(0, cleanWt - scrapAddedMT).toFixed(3),
+        scrapMT: scrapAddedMT.toFixed(3),
+        yieldPercent: cleanWt > 0 ? (((Math.max(0, cleanWt - scrapAddedMT)) / cleanWt) * 100).toFixed(1) : '0.0',
+        supplier: removedCoil.supplierName || removedCoil.supplier || '',
+        inwardDate: (removedCoil.receivedDate || removedCoil.date || removedCoil.createdAt || '').slice(0, 10),
         processedDate: new Date().toISOString(),
         processedDateStr: new Date().toISOString().split('T')[0],
         jobId: jobId || 'PRODUCTION_JOB',

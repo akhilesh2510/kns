@@ -93,6 +93,7 @@ export default async function handler(req) {
 
     const result = await handlerFn({
       url: route,
+      rawUrl: req.url,
       method: req.method,
       headers: normalizedHeaders,
       body,

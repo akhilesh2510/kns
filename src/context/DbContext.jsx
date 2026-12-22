@@ -112,6 +112,36 @@ export const DbProvider = ({ children }) => {
 
             setDbSyncedMap(confirmedMap);
             setLatestDbData(data);
+            // Keep audit trail synchronized whenever database state refreshes
+            safeFetchJson(apiUrl('/api/db/audit-logs'), {
+              headers: getAuthHeaders(),
+            }).then(({ res: auditRes, data: auditData }) => {
+              if (auditRes.ok && auditData?.success && Array.isArray(auditData.auditLogs)) {
+                setAuditLogs(auditData.auditLogs);
+                setDbLogs(
+                  auditData.auditLogs.map((a) => ({
+                    id: a.auditId || a._id,
+                    timestamp: a.timestamp || a.createdAt,
+                    entity: a.entityType,
+                    operation: a.action === 'CREATE' ? 'INSERT' : a.action === 'DELETE' ? 'DELETE' : a.action === 'UPDATE' ? 'UPDATE' : a.action,
+                    action: a.action,
+                    identifier: a.entityId,
+                    name: a.entityId,
+                    status: 'CONFIRMED_IN_DB',
+                    isInDb: true,
+                    collection: a.entityType,
+                    performedBy: a.performedBy,
+                    beforeValues: a.beforeValues,
+                    afterValues: a.afterValues,
+                    relatedIds: a.relatedIds,
+                    remarks: a.remarks,
+                    message:
+                      a.remarks ||
+                      `${a.action} on ${a.entityType} (${a.entityId}${a.relatedIds?.coilNo ? ` • Coil ${a.relatedIds.coilNo}` : ''}) by ${a.performedBy?.name || a.performedBy?.role || 'User'}`,
+                  }))
+                );
+              }
+            }).catch(() => {});
             return data;
           } else {
             setDbStatus((prev) => ({
@@ -165,7 +195,9 @@ export const DbProvider = ({ children }) => {
             afterValues: a.afterValues,
             relatedIds: a.relatedIds,
             remarks: a.remarks,
-            message: a.remarks || `${a.action} on ${a.entityType} (${a.entityId}) by ${a.performedBy?.name || a.performedBy?.role || 'User'}`,
+            message:
+              a.remarks ||
+              `${a.action} on ${a.entityType} (${a.entityId}${a.relatedIds?.coilNo ? ` • Coil ${a.relatedIds.coilNo}` : ''}) by ${a.performedBy?.name || a.performedBy?.role || 'User'}`,
           }))
         );
         return data.auditLogs;
@@ -867,6 +899,7 @@ export const DbProvider = ({ children }) => {
         setIsDbModalOpen,
         showToast,
         fetchDbData,
+        triggerDbSync: fetchDbData,
         testConnection,
         saveMongoUri,
         syncLocalToDb,

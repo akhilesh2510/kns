@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useInventory } from '../../context/InventoryContext';
 import { useOrders } from '../../context/OrderContext';
 import { useAuth } from '../../context/AuthContext';
+import { useDb } from '../../context/DbContext';
 import { 
   generateInventoryPDF, 
   generateDailyProductionPDF, 
@@ -59,20 +60,9 @@ import {
 
 export const ReportsView = () => {
   const { isAdmin, isPurchase, isSales, canViewReports } = useAuth();
-
-  if (!canViewReports) {
-    return (
-      <div className="glass-card" style={{ padding: '2.5rem 1.5rem', textAlign: 'center', marginTop: '1rem' }}>
-        <h3 style={{ color: 'var(--status-danger-text)', fontSize: '1.2rem', fontWeight: '700' }}>Access Restricted</h3>
-        <p style={{ color: 'var(--text-secondary)', marginTop: '0.6rem', fontSize: '0.9rem' }}>
-          The PDF Reports &amp; Audit module is only accessible by Administrators. Purchase and Sales roles do not have permission to view reports.
-        </p>
-      </div>
-    );
-  }
-
   const { products, inwardLogs, processedCoils, dailyProductionLogs, metrics: invMetrics } = useInventory();
   const { orders, dailyDispatchLogs, customers = [], metrics: orderMetrics } = useOrders();
+  const { setIsDbModalOpen } = useDb();
 
   // Primary Tab Navigation: 
   // 'fy_top_product' (Req 1) | 'monthly_sales_7yr' (Req 2) | 'slow_fast_inventory' (Req 3) | 
@@ -178,14 +168,22 @@ export const ReportsView = () => {
   }, [customerSalesData, customerSearch, customerSort]);
 
   // ── TAB 6: DAILY OPERATIONS AUDIT REPORT ──────────────────────────────────────
-  const todayStr = new Date().toISOString().split('T')[0];
+  const toIstDateStr = (val) => {
+    if (!val) return '';
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return str.slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+  };
+  const todayStr = toIstDateStr(new Date());
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [dailyViewSection, setDailyViewSection] = useState('dispatches'); // 'dispatches' | 'production' | 'inward'
 
   const isDateMatch = (dateStr, targetDate) => {
     if (!targetDate || targetDate === 'all') return true;
     if (!dateStr) return false;
-    return String(dateStr).includes(targetDate);
+    return toIstDateStr(dateStr) === targetDate;
   };
 
   const filteredInward = useMemo(() => {
@@ -193,7 +191,12 @@ export const ReportsView = () => {
   }, [inwardLogs, selectedDate]);
 
   const filteredProduction = useMemo(() => {
-    return (dailyProductionLogs || []).filter(p => isDateMatch(p.date || p.completedAt || p.createdAt, selectedDate));
+    return (dailyProductionLogs || []).filter(p => {
+      const statusLower = String(p.status || '').toLowerCase();
+      const isDone = statusLower === 'completed' || statusLower === 'stocked' || p.stockAdded === true;
+      if (!isDone) return false;
+      return isDateMatch(p.completedAt || p.stockedAt || p.date || p.createdAt, selectedDate);
+    });
   }, [dailyProductionLogs, selectedDate]);
 
   const filteredDispatches = useMemo(() => {
@@ -209,21 +212,54 @@ export const ReportsView = () => {
   // ── TAB 7: FULLY PROCESSED COILS DATABASE ────────────────────────────────────
   const [coilSearch, setCoilSearch] = useState('');
   const [coilTypeFilter, setCoilTypeFilter] = useState('All');
+  const [processedDateMode, setProcessedDateMode] = useState('all'); // 'all' | 'single' | 'range'
+  const [processedDate, setProcessedDate] = useState(todayStr);
+  const [processedStartDate, setProcessedStartDate] = useState('');
+  const [processedEndDate, setProcessedEndDate] = useState('');
 
   const filteredProcessedCoils = useMemo(() => {
     return (processedCoils || []).filter(c => {
       const q = coilSearch.toLowerCase().trim();
-      const matchQuery = !q || 
+      const fgMatch = (c.finishedGoods || []).some(fg =>
+        (fg.sku && fg.sku.toLowerCase().includes(q)) ||
+        (fg.coilNo && fg.coilNo.toLowerCase().includes(q)) ||
+        (fg.name && fg.name.toLowerCase().includes(q))
+      );
+      const matchQuery = !q ||
         (c.coilNo && c.coilNo.toLowerCase().includes(q)) ||
+        (c.sku && c.sku.toLowerCase().includes(q)) ||
         (c.heatNumber && c.heatNumber.toLowerCase().includes(q)) ||
         (c.grade && c.grade.toLowerCase().includes(q)) ||
         (c.supplier && c.supplier.toLowerCase().includes(q)) ||
-        (c.customerName && c.customerName.toLowerCase().includes(q));
+        (c.customerName && c.customerName.toLowerCase().includes(q)) ||
+        (c.jobId && c.jobId.toLowerCase().includes(q)) ||
+        (c.machine && c.machine.toLowerCase().includes(q)) ||
+        fgMatch;
 
-      const matchType = coilTypeFilter === 'All' || c.processingType === coilTypeFilter;
-      return matchQuery && matchType;
+      let matchType = true;
+      if (coilTypeFilter !== 'All') {
+        const pt = String(c.processingType || '').toLowerCase();
+        const cat = String(c.processingCategory || '').toLowerCase();
+        const target = coilTypeFilter.toLowerCase();
+        if (target === 'cutting') {
+          matchType = pt === 'cutting' || pt === 'ctl' || pt === 'cut-to-length' || cat === 'cutting';
+        } else {
+          matchType = pt === target || cat === target;
+        }
+      }
+
+      let matchDate = true;
+      const itemDate = c.processedDateStr || toIstDateStr(c.processedDate || c.completedAt || c.stockedAt);
+      if (processedDateMode === 'single' && processedDate) {
+        matchDate = itemDate === toIstDateStr(processedDate);
+      } else if (processedDateMode === 'range') {
+        if (processedStartDate && (!itemDate || itemDate < toIstDateStr(processedStartDate))) matchDate = false;
+        if (processedEndDate && (!itemDate || itemDate > toIstDateStr(processedEndDate))) matchDate = false;
+      }
+
+      return matchQuery && matchType && matchDate;
     });
-  }, [processedCoils, coilSearch, coilTypeFilter]);
+  }, [processedCoils, coilSearch, coilTypeFilter, processedDateMode, processedDate, processedStartDate, processedEndDate]);
 
   const totalProcessedRawMT = filteredProcessedCoils.reduce((s, c) => s + (parseFloat(c.initialWeightMT || c.processedWeightMT) || 0), 0);
   const totalProcessedOutputMT = filteredProcessedCoils.reduce((s, c) => s + (parseFloat(c.producedWeightMT || c.processedWeightMT) || 0), 0);
@@ -270,7 +306,11 @@ export const ReportsView = () => {
       iconColor: 'var(--accent-text)',
       btnClass: 'btn-primary',
       badgeText: 'Factory Operations',
-      onDownload: () => generateDailyProductionPDF(filteredProduction.length > 0 ? filteredProduction : dailyProductionLogs)
+      onDownload: () => generateDailyProductionPDF(
+        filteredProduction.length > 0
+          ? filteredProduction
+          : (dailyProductionLogs || []).filter(p => ['Completed', 'Stocked'].includes(p.status) || p.stockAdded === true)
+      )
     },
     {
       id: 'daily_dispatch',
@@ -321,6 +361,17 @@ export const ReportsView = () => {
       onDownload: () => generateTotalDebtorsPDF(orders)
     }
   ];
+
+  if (!canViewReports) {
+    return (
+      <div className="glass-card" style={{ padding: '2.5rem 1.5rem', textAlign: 'center', marginTop: '1rem' }}>
+        <h3 style={{ color: 'var(--status-danger-text)', fontSize: '1.2rem', fontWeight: '700' }}>Access Restricted</h3>
+        <p style={{ color: 'var(--text-secondary)', marginTop: '0.6rem', fontSize: '0.9rem' }}>
+          The PDF Reports &amp; Audit module is only accessible by Administrators. Purchase and Sales roles do not have permission to view reports.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.4rem' }}>
@@ -417,6 +468,16 @@ export const ReportsView = () => {
               <span>Export Customer Ledger PDF</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setIsDbModalOpen(true)}
+            className="btn btn-outline"
+            style={{ padding: '0.45rem 0.95rem', fontWeight: '700' }}
+          >
+            <Database size={15} />
+            <span>System Audit Trail</span>
+          </button>
 
           {activeTab === 'daily_report' && (
             <button 
@@ -1911,19 +1972,25 @@ export const ReportsView = () => {
                         </td>
                       </tr>
                     ) : (
-                      filteredProduction.map(p => (
-                        <tr key={p.id} style={{ transition: 'background 0.15s ease' }}>
-                          <td style={{ fontWeight: '800', fontFamily: 'monospace', color: 'var(--accent-text)' }}>{p.jobId || p.command}</td>
-                          <td><span className="badge badge-info">{p.processingType}</span></td>
-                          <td>{p.machine || 'Line 1'}</td>
-                          <td style={{ fontFamily: 'monospace' }}>{p.coilNo}</td>
-                          <td>{p.thickness} x {p.width} mm</td>
-                          <td style={{ textAlign: 'right' }}>{(parseFloat(p.inputWeightMT) || 0).toFixed(3)} MT</td>
-                          <td style={{ textAlign: 'right', fontWeight: '800', color: 'var(--status-success-text)' }}>{(parseFloat(p.outputWeightMT) || 0).toFixed(3)} MT</td>
-                          <td style={{ textAlign: 'right', color: 'var(--status-danger-text)' }}>{(parseFloat(p.scrapMT) || 0).toFixed(3)} MT</td>
-                          <td style={{ textAlign: 'center', fontWeight: '800', color: 'var(--status-success-text)' }}>{p.yieldPercent || '98.5'}%</td>
-                        </tr>
-                      ))
+                      filteredProduction.map(p => {
+                        const inMt = parseFloat(p.usedCoilWeight ?? p.inputWeightMT) || 0;
+                        const outMt = parseFloat(p.producedWeightMT ?? p.outputWeight ?? p.outputWeightMT) || 0;
+                        const scrapMt = parseFloat(p.wastageMT ?? p.pendingScrapMT ?? p.scrapMT) || 0;
+                        const yieldPct = p.yieldPercent || (inMt > 0 ? ((outMt / inMt) * 100).toFixed(1) : '0.0');
+                        return (
+                          <tr key={p.id || p._id} style={{ transition: 'background 0.15s ease' }}>
+                            <td style={{ fontWeight: '800', fontFamily: 'monospace', color: 'var(--accent-text)' }}>{p.id || p.jobId || p.command}</td>
+                            <td><span className="badge badge-info">{p.processingType || 'Cutting'}</span></td>
+                            <td>{p.machine || 'Line 1'}</td>
+                            <td style={{ fontFamily: 'monospace' }}>{p.coilNo || '-'}</td>
+                            <td>{p.thickness || '-'} x {p.width || '-'} mm</td>
+                            <td style={{ textAlign: 'right' }}>{inMt.toFixed(3)} MT</td>
+                            <td style={{ textAlign: 'right', fontWeight: '800', color: 'var(--status-success-text)' }}>{outMt.toFixed(3)} MT</td>
+                            <td style={{ textAlign: 'right', color: 'var(--status-danger-text)' }}>{scrapMt.toFixed(3)} MT</td>
+                            <td style={{ textAlign: 'center', fontWeight: '800', color: 'var(--status-success-text)' }}>{yieldPct}%</td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -2045,6 +2112,66 @@ export const ReportsView = () => {
                   placeholder="Search coil no, heat, customer..."
                   className="input-field"
                   style={{ paddingLeft: '2.1rem', height: '36px', fontSize: '0.82rem' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setProcessedDateMode('all')}
+                  className={`btn ${processedDateMode === 'all' ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ padding: '0.35rem 0.65rem', fontSize: '0.75rem', fontWeight: '700' }}
+                >
+                  All Dates
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProcessedDate(todayStr);
+                    setProcessedDateMode('single');
+                  }}
+                  className={`btn ${processedDateMode === 'single' && processedDate === todayStr ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ padding: '0.35rem 0.65rem', fontSize: '0.75rem', fontWeight: '700' }}
+                >
+                  Today
+                </button>
+                <input
+                  type="date"
+                  aria-label="Filter processed coils by date"
+                  value={processedDateMode === 'single' ? processedDate : ''}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setProcessedDate(e.target.value);
+                      setProcessedDateMode('single');
+                    } else {
+                      setProcessedDateMode('all');
+                    }
+                  }}
+                  className="input-field"
+                  style={{ width: '140px', height: '32px', fontSize: '0.75rem' }}
+                />
+                <input
+                  type="date"
+                  aria-label="Processed coils start date"
+                  value={processedStartDate}
+                  onChange={(e) => {
+                    setProcessedStartDate(e.target.value);
+                    setProcessedDateMode('range');
+                  }}
+                  className="input-field"
+                  style={{ width: '135px', height: '32px', fontSize: '0.75rem' }}
+                />
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>to</span>
+                <input
+                  type="date"
+                  aria-label="Processed coils end date"
+                  value={processedEndDate}
+                  onChange={(e) => {
+                    setProcessedEndDate(e.target.value);
+                    setProcessedDateMode('range');
+                  }}
+                  className="input-field"
+                  style={{ width: '135px', height: '32px', fontSize: '0.75rem' }}
                 />
               </div>
 

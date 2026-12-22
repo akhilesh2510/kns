@@ -1049,6 +1049,43 @@ export const InventoryView = ({ isPdfModalOpen, setIsPdfModalOpen }) => {
                                 <span>QR Tag</span>
                               </button>
 
+                              {/* CTL (Cut-to-Length) Option for Slit Coils */}
+                              {isSlitCoil(product) && (parseFloat(product.quantity) || 0) > 0 && canEdit && (
+                                <button
+                                  onClick={() => {
+                                    localStorage.setItem('pending_production_order', JSON.stringify({
+                                      type: 'CTL_SLIT_COIL',
+                                      processingType: 'CTL',
+                                      sourceCategory: 'Slit Coils',
+                                      coilId: product._id || product.id,
+                                      coilNo: product.coilNo || product.sku,
+                                      coilName: product.name,
+                                      grade: product.grade,
+                                      materialType: product.materialType,
+                                      thickness: product.thickness,
+                                      width: product.width,
+                                      quantity: parseFloat(product.quantity) || 0,
+                                    }));
+                                    window.location.hash = '#planning';
+                                  }}
+                                  className="btn btn-outline"
+                                  title="Process this Slit Coil via CTL (Cut to Length)"
+                                  style={{
+                                    padding: '0.4rem 0.65rem',
+                                    fontSize: '0.78rem',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.25rem',
+                                    fontWeight: '800',
+                                    borderColor: 'var(--accent-primary)',
+                                    color: 'var(--accent-primary)',
+                                  }}
+                                >
+                                  <Scissors size={14} />
+                                  <span>CTL</span>
+                                </button>
+                              )}
+
                               {canEdit && (
                                 <button
                                   onClick={() => handleOpenEditModal(product)}
